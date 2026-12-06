@@ -57,6 +57,8 @@ locals {
   icloud_function        = "${local.name}-icloud"
   # The full export (backup.tf).
   backup_function = "${local.name}-backup"
+  # The reminders and other notifications by mail (notifications.tf).
+  notifications_function = "${local.name}-notifications"
 
   csp = join("; ", [
     "default-src 'self'",

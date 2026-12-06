@@ -16,6 +16,8 @@ sk = REV#<id>#<time>#<rand>  every create, save, delete, restore and import:
                    changed;
 sk = DELETED#<id>  a deleted card: its name and when, so that it can be found
                    and restored with its history.
+sk = NOTIFY        the choice of Settings → Notifications (notifications.py);
+sk = SETTINGS      the settings of the account: the time zone.
 
 The page has every card of the user and searches them itself; the server
 searches the history, which the page does not load.
@@ -128,6 +130,12 @@ ERRORS = {
     "bad_field": "A field of the card is not valid",
     "empty_contact": "A card needs at least a name, a company, a phone or an email",
     "bad_date": "A date is YYYY-MM-DD, or --MM-DD without a year",
+    "bad_notifications": "A setting of the notifications is not valid",
+    "bad_settings": "A setting is not valid",
+    "notification_exists": "Such a reminder is already there",
+    "notifications_off": "This site sends no mail",
+    "notifications_wait": "Wait a minute before the next test",
+    "notifications_failed": "The mail was not sent",
     "bad_photo": "The photo must be JPEG, PNG, GIF or WebP and not larger than the limit",
     "changed": "The card has changed. Reload it and try again.",
     "deleted": "The card has been deleted",
@@ -213,7 +221,14 @@ def route(method, parts, event, owner):
             "dav_url": os.environ.get("DAV_URL", "") or ("https://dav.example.com" if demo() else ""),
             "demo": demo(),
             "contacts_max": CONTACTS_MAX,
+            # Settings → Notifications: whether this site sends mails at all.
+            "mail": bool(os.environ.get("SENDER")) and not demo(),
+            "settings": user_settings(owner),
         })
+    if parts == ["settings"] and method == "GET":
+        return response(200, user_settings(owner))
+    if parts == ["settings"] and method == "PUT":
+        return response(200, save_settings(owner, body_json(event)))
     if parts == ["version"] and method == "GET":
         return response(200, version_info())
     if parts[:1] == ["admin"]:
@@ -284,6 +299,15 @@ def route(method, parts, event, owner):
             return response(202, {"started": True})
         if parts == ["icloud"] and method == "DELETE":
             return response(200, icloud_sync.disconnect(owner))
+    if parts[:1] == ["notifications"]:
+        import notifications
+
+        if parts == ["notifications"] and method == "GET":
+            return response(200, notifications.public_state(owner))
+        if parts == ["notifications"] and method == "PUT":
+            return response(200, notifications.save(owner, body_json(event)))
+        if parts == ["notifications", "test"] and method == "POST":
+            return response(200, notifications.test(owner))
     if parts == ["sync-log"] and method == "GET":
         return response(200, sync_log(owner, params.get("cursor")))
     if parts == ["app-passwords"] and method == "GET":
@@ -623,7 +647,8 @@ def sync_log(owner, cursor=None):
 # past stays quiet. The state of the sync (sk = GOOGLE or ICLOUD) counts the
 # failures and keeps "alerted"; a sync that works resets both. The mail is in
 # the language the user picked on the page (the Cognito attribute "locale"),
-# else in English.
+# else in English. The user may turn the mails off in Settings →
+# Notifications (lambda/notifications.py).
 
 SERVICE_NAMES = {"google": "Google", "icloud": "iCloud"}
 ALERT_TEXT = {
@@ -677,22 +702,34 @@ def sync_failed_state(owner, service, state, status, error):
     return changes
 
 
-def user_language(owner):
-    """The language the user picked on the page; English when there is none
-    or it cannot be read."""
+def user_attributes(owner):
+    """The Cognito attributes of the user, such as locale, the language that
+    Settings → Display sets; none when they cannot be read."""
     try:
         user = cognito().admin_get_user(UserPoolId=env("USER_POOL_ID"), Username=owner)
     except Exception:
-        logger.warning("language of %s not read", owner, exc_info=True)
-        return ALERT_LANGUAGE
-    locale = next((item.get("Value", "") for item in user.get("UserAttributes") or [] if item.get("Name") == "locale"), "")
-    code = locale[:2].lower()
+        logger.warning("attributes of %s not read", owner, exc_info=True)
+        return {}
+    return {item.get("Name"): item.get("Value", "") for item in user.get("UserAttributes") or []}
+
+
+def user_language(owner, attributes=None):
+    """The language the user picked on the page; English when there is none
+    or it cannot be read."""
+    attributes = user_attributes(owner) if attributes is None else attributes
+    code = (attributes.get("locale") or "")[:2].lower()
     return code if code in ALERT_TEXT else ALERT_LANGUAGE
 
 
 def send_sync_alert(owner, service, status, error):
     sender = os.environ.get("SENDER", "")
     if not sender:
+        return False
+    # Turned off in Settings → Notifications. Not "alerted": the mail comes
+    # at the next failure after it is turned on again.
+    import notifications
+
+    if not notifications.sync_errors_on(owner):
         return False
     words = ALERT_TEXT[user_language(owner)]
     name = SERVICE_NAMES.get(service, service)
@@ -717,6 +754,50 @@ def send_sync_alert(owner, service, status, error):
         logger.exception("sync alert to %s not sent", owner)
         return False
     return True
+
+
+# Settings of the account -----------------------------------------------------------
+# What goes with the account and not with a browser (sk = SETTINGS). The time
+# zone, in which the page shows times and the reminders come at 9:00: chosen
+# in Settings → Display, or, with timezone_auto, the one of the browser the
+# user signs in with, which the page writes when it changes.
+
+SETTINGS_DEFAULTS = {"timezone_auto": True, "timezone": ""}
+TIMEZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
+
+
+def user_settings(owner):
+    item = table().get_item(Key={"pk": user_pk(owner), "sk": "SETTINGS"}).get("Item") or {}
+    return {key: plain(item[key]) if key in item else value for key, value in SETTINGS_DEFAULTS.items()}
+
+
+def known_zone(zone):
+    if not isinstance(zone, str) or len(zone) > 64 or not TIMEZONE_RE.fullmatch(zone):
+        return False
+    import zoneinfo
+
+    try:
+        zoneinfo.ZoneInfo(zone)
+        return True
+    except Exception:
+        # A function without the time zone data takes the name as it is.
+        return not zoneinfo.available_timezones()
+
+
+def save_settings(owner, payload):
+    if not isinstance(payload, dict):
+        raise ApiError(400, "bad_json_object")
+    found = user_settings(owner)
+    if "timezone_auto" in payload:
+        if not isinstance(payload["timezone_auto"], bool):
+            raise ApiError(400, "bad_settings", "timezone_auto")
+        found["timezone_auto"] = payload["timezone_auto"]
+    if "timezone" in payload:
+        if not known_zone(payload["timezone"]):
+            raise ApiError(400, "bad_settings", "timezone")
+        found["timezone"] = payload["timezone"]
+    table().put_item(Item={**found, "pk": user_pk(owner), "sk": "SETTINGS", "at": now_iso()})
+    return found
 
 
 # App passwords ---------------------------------------------------------------------
@@ -1896,6 +1977,7 @@ def delete_user(email):
 
         if icloud_sync.state_item(email):
             icloud_sync.disconnect(email)
+    table().delete_item(Key={"pk": "NOTIFY", "sk": email})
     try:
         cognito().admin_delete_user(UserPoolId=env("USER_POOL_ID"), Username=email)
     except Exception as exc:

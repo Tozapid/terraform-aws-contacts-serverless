@@ -9,6 +9,8 @@
   const root = document.getElementById("root");
   const state = {
     me: null,
+    // The settings of the account (/api/settings): the time zone.
+    settings: { timezone_auto: true, timezone: "" },
     contacts: new Map(),
     loaded: false,
     query: "",
@@ -51,6 +53,11 @@
   const PHOTO_SIZE = 1024;
   const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   let language = i18n.fallback;
+  // The time zone of the account (its settings, /api/settings), in which the
+  // page shows times and the reminders come at 9:00: chosen in Settings →
+  // Display, or the browser's when it is set to automatic.
+  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  let timeZone = browserZone;
   let pool = null;
   let toastTimer = null;
   let searchTimer = null;
@@ -118,6 +125,57 @@
     }
   }
 
+  // The time zone of the settings that /me brings. In automatic mode the
+  // account follows the browser: a new one is written for the reminders.
+  function applyZone(settings) {
+    state.settings = settings || { timezone_auto: true, timezone: "" };
+    const chosen = state.settings.timezone;
+    timeZone = !state.settings.timezone_auto && chosen && knownZone(chosen) ? chosen : browserZone;
+    if (state.settings.timezone_auto && chosen !== browserZone) {
+      api("/settings", { method: "PUT", body: { timezone: browserZone } }).then((saved) => { state.settings = saved; }, () => {});
+    }
+  }
+
+  // "auto" or the name of a zone.
+  async function saveZone(value) {
+    const body = value === "auto" ? { timezone_auto: true, timezone: browserZone } : { timezone_auto: false, timezone: value };
+    try {
+      state.settings = await api("/settings", { method: "PUT", body });
+      timeZone = value === "auto" ? browserZone : value;
+      toast(t("display.zoneSaved"));
+    } catch (error) {
+      toast(error.message);
+    }
+  }
+
+  function knownZone(zone) {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: zone });
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Every time zone the browser knows, with its offset now, such as
+  // "Europe/Moscow (GMT+3)", by offset and name.
+  function zoneOptions() {
+    const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+    const all = [...new Set([...zones, browserZone, timeZone, "UTC"])];
+    const now = new Date();
+    const offset = (zone) => {
+      const part = new Intl.DateTimeFormat("en", { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(now).find((one) => one.type === "timeZoneName");
+      return part ? part.value : "GMT";
+    };
+    const minutes = (text) => {
+      const match = /GMT([+-])(\d+)(?::(\d+))?/.exec(text);
+      return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3] || 0)) : 0;
+    };
+    return all.map((zone) => ({ zone, offset: offset(zone) }))
+      .sort((a, b) => minutes(a.offset) - minutes(b.offset) || a.zone.localeCompare(b.zone))
+      .map(({ zone, offset }) => [zone, `${zone.replace(/_/g, " ")} (${offset})`]);
+  }
+
   async function saveLanguage(code) {
     setLanguage(code);
     try {
@@ -167,7 +225,7 @@
   function when(value) {
     if (!value) return "";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short", timeZone });
   }
 
   // A modal window over the page; fill() replaces its contents.
@@ -3438,9 +3496,10 @@
 
   function showAccount(section) {
     // Visitors of the demo share one account: none may change its password or
-    // lock it behind their own authenticator app.
-    const sections = config.demo ? [] : [["password", t("password.title")], ["mfa", t("mfa.title")]];
-    sections.push(["language", t("language.title")], ["display", t("display.title")], ["sync", t("sync.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
+    // lock it behind their own authenticator app. The password and two-factor
+    // authentication share one tab.
+    const sections = config.demo ? [] : [["security", t("security.title")]];
+    sections.push(["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
     sections.push(["version", t("version.title")]);
     let current = sections.some(([key]) => key === section) ? section : sections[0][0];
@@ -3454,7 +3513,7 @@
       if (event.key === "Escape") close();
     };
     const wrap = el("div", { class: "dialog-wrap", onclick: (event) => { if (event.target === wrap) close(); } }, [
-      el("section", { class: "dialog wide", role: "dialog", "aria-modal": "true", "aria-label": t("account.title") }, [
+      el("section", { class: "dialog wide settings-dialog", role: "dialog", "aria-modal": "true", "aria-label": t("account.title") }, [
         el("header", { class: "dialog-head" }, [
           el("h2", {}, t("account.title")),
           el("button", { type: "button", class: "icon-button", onclick: close }, t("close")),
@@ -3475,23 +3534,19 @@
         },
       }, label)));
       body.replaceChildren();
-      if (current === "password") body.append(passwordForm());
-      else if (current === "mfa") showMfa(body);
-      else if (current === "display") showDisplay(body);
+      if (current === "security") showSecurity(body);
+      else if (current === "display") showDisplay(body, () => {
+        // Everything on screen is redrawn in the new language.
+        close();
+        render();
+        showAccount("display");
+      });
       else if (current === "sync") showSync(body);
+      else if (current === "notifications") showNotifications(body);
       else if (current === "trash") showTrash(body);
       else if (current === "export") showExport(body);
       else if (current === "users") showUsers(body);
       else if (current === "version") showVersion(body);
-      else {
-        body.append(languagePicker(async (code) => {
-          await saveLanguage(code);
-          // Everything on screen is redrawn in the new language.
-          close();
-          render();
-          showAccount("language");
-        }));
-      }
     }
     document.querySelector(".dialog-wrap")?.remove();
     document.addEventListener("keydown", onKey);
@@ -3500,7 +3555,9 @@
   }
 
   // How names are shown; kept in this browser. The sort is above the list.
-  function showDisplay(part) {
+  // The language and the time zone belong to the account (Cognito); how
+  // names are shown is kept in this browser.
+  function showDisplay(part, redraw) {
     const radios = (key, value, options) => el("fieldset", { class: "group" }, [
       el("legend", {}, t("display." + key)),
       ...options.map((option) => el("label", { class: "check" }, [
@@ -3518,6 +3575,27 @@
       ])),
     ]);
     fill(part, [
+      el("fieldset", { class: "group" }, [
+        el("legend", {}, t("language.title")),
+        languagePicker(async (code) => {
+          await saveLanguage(code);
+          redraw();
+        }),
+      ]),
+      el("fieldset", { class: "group" }, [
+        el("legend", {}, t("display.zone")),
+        el("select", {
+          class: "lang-select",
+          "aria-label": t("display.zone"),
+          onchange: async (event) => {
+            await saveZone(event.target.value);
+            showDisplay(part, redraw);
+          },
+        }, [
+          el("option", { value: "auto", selected: state.settings.timezone_auto }, t("display.zoneAuto", { zone: browserZone.replace(/_/g, " ") })),
+          ...zoneOptions().map(([zone, text]) => el("option", { value: zone, selected: !state.settings.timezone_auto && zone === timeZone }, text)),
+        ]),
+      ]),
       radios("order", nameOrder(), ["first", "last"]),
       el("label", { class: "check" }, [
         el("input", {
@@ -3532,6 +3610,211 @@
       ]),
       el("p", { class: "muted small" }, t("display.hint")),
     ]);
+  }
+
+  // Notifications by mail. Each reminder is a rule on a line of its own that
+  // can be changed, turned off or deleted: which contacts (all or only the
+  // starred, the hidden ones too if asked), which groups (any, only some, or
+  // all but some), which dates (with the ones kept out of the calendars if
+  // asked) and how many days before. A form under the list adds a rule, or
+  // changes the one picked. The mails about a failing sync are a switch of
+  // their own. Every change is saved at once. The reminder comes at 9:00 in
+  // the time zone of Settings → Display.
+  const NOTIFY_SCOPES = ["active", "starred"];
+  const NOTIFY_GROUP_MODES = ["any", "only", "except"];
+  const NOTIFY_KINDS = ["any", "birthdays", "anniversaries", "dates"];
+  // When: the day itself, a day, three or seven days before, or another
+  // number of days.
+  const NOTIFY_WHEN = [0, 1, 3, 7];
+
+  function notifyDays(days) {
+    return days === 0 ? t("notify.day.0") : days === 1 ? t("notify.day.1") : t("notify.day.n", { count: days });
+  }
+
+  function notifyRuleText(rule) {
+    const parts = [t(`notify.scope.${rule.scope}${rule.include_hidden ? ".hidden" : ""}`)];
+    if (rule.groups_mode !== "any") {
+      const names = rule.groups.map((id) => {
+        const group = state.groups.find((one) => one.id === id);
+        return group ? `«${group.name}»` : t("notify.groupDeleted");
+      });
+      parts.push(t("notify.groups." + rule.groups_mode + ".text", { groups: names.join(", ") }));
+    }
+    parts.push(t("notify.kind." + rule.kind) + (rule.hidden_dates ? ", " + t("notify.hiddenDates") : ""), notifyDays(rule.days));
+    return parts.join(" · ");
+  }
+
+  async function showNotifications(part) {
+    part.replaceChildren(el("p", { class: "muted" }, t("loading")));
+    let prefs;
+    try {
+      [prefs] = await Promise.all([api("/notifications"), loadGroups()]);
+    } catch (error) {
+      part.replaceChildren(el("p", { class: "error" }, error.message));
+      return;
+    }
+    const blank = () => ({ id: null, scope: "active", include_hidden: false, groups_mode: "any", groups: [], kind: "birthdays", hidden_dates: false, when: "0", days: 2 });
+    // The form: a new rule, or the one being changed (draft.id).
+    let draft = blank();
+    const plain = (rule) => ({
+      id: rule.id, scope: rule.scope, include_hidden: rule.include_hidden, groups_mode: rule.groups_mode, groups: rule.groups,
+      kind: rule.kind, hidden_dates: rule.hidden_dates, days: rule.days, enabled: rule.enabled,
+    });
+    const save = async (change, done) => {
+      try {
+        prefs = await api("/notifications", { method: "PUT", body: change });
+        toast(done || t("notify.saved"));
+        return true;
+      } catch (error) {
+        toast(error.message);
+        return false;
+      } finally {
+        draw();
+      }
+    };
+    const test = async (event) => {
+      const button = event.target;
+      button.disabled = true;
+      try {
+        await api("/notifications/test", { method: "POST" });
+        toast(t("notify.testSent", { email: state.me.email }));
+      } catch (error) {
+        toast(error.message);
+      }
+      button.disabled = false;
+    };
+    const select = (value, options, onchange, label) => el("select", { class: "lang-select", "aria-label": label, onchange: (event) => onchange(event.target.value) },
+      options.map(([key, text]) => el("option", { value: key, selected: key === value }, text)));
+    const check = (checked, text, onchange) => el("label", { class: "check" }, [
+      el("input", { type: "checkbox", checked, onchange: (event) => onchange(event.target.checked) }), ...[].concat(text),
+    ]);
+
+    function edit(rule) {
+      draft = { ...plain(rule), groups: [...rule.groups], when: NOTIFY_WHEN.includes(rule.days) ? String(rule.days) : "other", days: rule.days };
+      draw();
+      part.querySelector(".notify-form")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+
+    function ruleRow(rule) {
+      const text = notifyRuleText(rule);
+      const classes = ["notify-rule", rule.enabled ? "" : "off", draft.id === rule.id ? "editing" : ""].filter(Boolean).join(" ");
+      return el("li", { class: classes }, [
+        el("label", { class: "check" }, [
+          el("input", {
+            type: "checkbox",
+            checked: rule.enabled,
+            "aria-label": t(rule.enabled ? "notify.turnOff" : "notify.turnOn"),
+            onchange: (event) => save({ rules: prefs.rules.map((one) => plain(one.id === rule.id ? { ...one, enabled: event.target.checked } : one)) },
+              t(event.target.checked ? "notify.turnedOn" : "notify.turnedOff")),
+          }),
+          el("span", {}, text),
+        ]),
+        el("button", { type: "button", class: "ghost small-button", onclick: () => edit(rule) }, t("notify.edit")),
+        el("button", {
+          type: "button",
+          class: "icon-button remove",
+          title: t("notify.delete"),
+          "aria-label": t("notify.delete") + ": " + text,
+          onclick: () => {
+            if (draft.id === rule.id) draft = blank();
+            save({ rules: prefs.rules.filter((other) => other.id !== rule.id).map(plain) }, t("notify.deleted"));
+          },
+        }, "✕"),
+      ]);
+    }
+
+    function form() {
+      const days = el("input", {
+        type: "number", min: "0", max: "365", value: String(draft.days), class: "notify-days",
+        "aria-label": t("notify.daysBefore"),
+        oninput: (event) => { draft.days = Number(event.target.value); },
+      });
+      const submit = async () => {
+        const count = draft.when === "other" ? Math.round(draft.days) : Number(draft.when);
+        if (!Number.isFinite(count) || count < 0 || count > 365) {
+          toast(t("notify.badDays"));
+          return;
+        }
+        if (draft.groups_mode !== "any" && !draft.groups.length) {
+          toast(t("notify.groups.pickFirst"));
+          return;
+        }
+        const rule = {
+          id: draft.id, scope: draft.scope, include_hidden: draft.include_hidden,
+          groups_mode: draft.groups_mode, groups: draft.groups_mode === "any" ? [] : draft.groups,
+          kind: draft.kind, hidden_dates: draft.hidden_dates, days: count, enabled: true,
+        };
+        const editing = draft.id && prefs.rules.some((one) => one.id === draft.id);
+        const rules = editing
+          ? prefs.rules.map((one) => (one.id === draft.id ? { ...rule, enabled: one.enabled } : plain(one)))
+          : [...prefs.rules.map(plain), { ...rule, id: undefined }];
+        const kept = draft;
+        draft = blank();
+        if (!(await save({ rules }, t(editing ? "notify.changed" : "notify.added")))) {
+          draft = kept;
+          draw();
+        }
+      };
+      const row = (label, controls) => [el("span", { class: "notify-label" }, label), el("div", { class: "notify-controls" }, controls)];
+      return el("section", { class: "notify-form" }, [
+        el("h4", {}, t(draft.id ? "notify.formEdit" : "notify.formNew")),
+        el("div", { class: "notify-grid" }, [
+          ...row(t("notify.whose"), [
+            select(draft.scope, NOTIFY_SCOPES.map((key) => [key, t("notify.scope." + key)]), (value) => { draft.scope = value; }, t("notify.whose")),
+            check(draft.include_hidden, t("notify.includeHidden"), (value) => { draft.include_hidden = value; }),
+          ]),
+          ...row(t("notify.whichGroups"), [
+            select(draft.groups_mode, NOTIFY_GROUP_MODES.map((key) => [key, t("notify.groups." + key)]), (value) => {
+              draft.groups_mode = value;
+              draw();
+            }, t("notify.whichGroups")),
+            draft.groups_mode === "any" ? null : state.groups.length
+              ? el("div", { class: "notify-group-list" }, state.groups.map((group) => check(draft.groups.includes(group.id), [
+                group.name,
+                group.hidden ? el("span", { class: "muted small" }, " · " + t("groups.hiddenBadge")) : null,
+              ], (value) => {
+                draft.groups = value ? [...draft.groups, group.id] : draft.groups.filter((id) => id !== group.id);
+              })))
+              : el("span", { class: "muted small" }, t("notify.groups.none")),
+          ]),
+          ...row(t("notify.what"), [
+            select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
+            check(draft.hidden_dates, t("notify.includeHiddenDates"), (value) => { draft.hidden_dates = value; }),
+          ]),
+          ...row(t("notify.when"), [
+            select(draft.when, [...NOTIFY_WHEN.map((count) => [String(count), notifyDays(count)]), ["other", t("notify.day.other")]], (value) => {
+              draft.when = value;
+              draw();
+            }, t("notify.when")),
+            draft.when === "other" ? el("span", { class: "notify-days-wrap" }, [days, t("notify.daysBefore")]) : null,
+          ]),
+        ]),
+        el("div", { class: "actions start" }, [
+          el("button", { type: "button", class: "primary", onclick: submit }, t(draft.id ? "notify.saveChanges" : "notify.add")),
+          draft.id ? el("button", { type: "button", onclick: () => { draft = blank(); draw(); } }, t("notify.cancel")) : null,
+        ]),
+      ]);
+    }
+
+    function draw() {
+      fill(part, [
+        state.me.demo ? el("p", { class: "demo-note" }, t("notify.demo")) : !prefs.mail ? el("p", { class: "demo-note" }, t("notify.off")) : null,
+        el("p", { class: "muted small" }, t("notify.hint", { email: state.me.email })),
+        el("h3", { class: "sync-title notify-title" }, t("notify.reminders")),
+        prefs.rules.length ? el("ul", { class: "notify-rules" }, prefs.rules.map(ruleRow)) : el("p", { class: "muted small" }, t("notify.none")),
+        form(),
+        el("p", { class: "muted small" }, t("notify.time", { zone: timeZone.replace(/_/g, " ") })),
+        el("h3", { class: "sync-title" }, t("notify.system")),
+        el("label", { class: "check" }, [
+          el("input", { type: "checkbox", checked: prefs.sync_errors, onchange: (event) => save({ sync_errors: event.target.checked }) }),
+          el("span", {}, [t("notify.syncErrors"), el("span", { class: "muted small block" }, t("notify.syncErrorsHint"))]),
+        ]),
+        el("div", { class: "actions start" }, [
+          el("button", { type: "button", disabled: !prefs.mail, onclick: test }, t("notify.test")),
+        ]),
+      ]);
+    }
+    draw();
   }
 
   // Administrators: the accounts. A new user gets an invitation from Cognito;
@@ -4000,6 +4283,15 @@
     ]);
   }
 
+  function showSecurity(part) {
+    const mfa = el("div");
+    part.replaceChildren(
+      el("section", { class: "settings-group" }, [el("h3", {}, t("password.title")), passwordForm()]),
+      el("section", { class: "settings-group" }, [el("h3", {}, t("mfa.title")), mfa]),
+    );
+    showMfa(mfa);
+  }
+
   function passwordForm() {
     const error = el("p", { class: "error", role: "alert" });
     const current = el("input", { type: "password", autocomplete: "current-password", required: true });
@@ -4133,6 +4425,7 @@
       // The calls of the API stay one after another, as a warm function
       // takes one at a time and a second at once would start a cold one.
       [, state.me] = await Promise.all([loadLanguage(), api("/me")]);
+      applyZone(state.me.settings);
       // The text about the app is for the page before the sign-in.
       const about = document.getElementById("about");
       if (about) about.remove();
