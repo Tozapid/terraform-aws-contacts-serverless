@@ -4,15 +4,23 @@ that tells them.
 Settings → Notifications keeps a user's choice in sk = NOTIFY of their
 partition:
 
-  rules            the reminders, each a line of the tab: which contacts
-                   (scope: all, starred or hidden), which events of the
-                   calendar of the page (kind: birthdays, anniversaries, the
-                   dates labelled "anniversary", or dates, every other date
-                   of the cards), how many days before (days: 0 is the day
-                   itself), and whether it is on (enabled); with an id, by
-                   which the page turns it off or deletes it;
-  hour, timezone   when the reminder comes: the hour of the day in the time
-                   zone of the user's browser;
+  rules            the reminders, each a line of the tab, with an id by
+                   which the page turns it off (enabled) or deletes it:
+                   scope           "active", every contact that is not
+                                   hidden, or "starred", only the starred;
+                   include_hidden  the hidden contacts too: marked hidden,
+                                   or in a hidden group;
+                   groups_mode     "any", groups do not matter; "only", the
+                                   members of the groups (ids) alone;
+                                   "except", all but their members. A
+                                   hidden group named in "only" counts as
+                                   chosen on purpose: its members are not
+                                   hidden for the rule. A group deleted
+                                   since is left out;
+                   kind            birthdays, anniversaries (the dates
+                                   labelled "anniversary") or dates (every
+                                   other date of the cards);
+                   days            how many days before; 0 is the day itself;
   sync_errors      the mail about a sync with Google or iCloud that fails
                    (contacts.send_sync_alert); on unless turned off;
   sent             the local day of the last reminder, so that it does not
@@ -20,12 +28,12 @@ partition:
 
 A user with a rule that is on is also listed under pk = NOTIFY, sk = <email>,
 so that the function that EventBridge wakes every hour reads that list
-instead of the whole table. A user whose hour it is gets one mail with every
-event that some rule of theirs makes due, none on a day without events. The
-calendar of the page is the reference: an event kept out of the calendars of
-Google and Apple is reminded of too, and 29 February falls on the 28th in
-other years. A hidden contact is one marked hidden or in a hidden group.
-Mails go through SES from SENDER, in the language the user picked on the
+instead of the whole table. At REMINDER_HOUR (9:00) in the user's time zone,
+the Cognito attribute zoneinfo that Settings → Display sets (UTC without
+one), the user gets one mail with every event that some rule of theirs makes
+due, each once, none on a day without events. The calendar of the page is the reference: an event kept out of the
+calendars of Google and Apple is reminded of too, and 29 February falls on
+the 28th in other years. Mails go through SES from SENDER, in the language the user picked on the
 page; without SENDER (the demo) nothing is sent.
 """
 
@@ -41,13 +49,15 @@ import vcard
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-SCOPES = ("all", "starred", "hidden")
+SCOPES = ("active", "starred")
+GROUP_MODES = ("any", "only", "except")
+GROUPS_PER_RULE = 20
 KINDS = ("birthdays", "anniversaries", "dates")
 DAYS_MAX = 365
 RULES_MAX = 30
 RULE_ID_RE = re.compile(r"^[0-9a-f]{8}$")
-DEFAULTS = {"rules": [], "hour": 9, "timezone": "UTC", "sync_errors": True}
-TIMEZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
+DEFAULTS = {"rules": [], "sync_errors": True}
+REMINDER_HOUR = 9
 TEST_SECONDS = 60
 
 TEXT = {
@@ -152,29 +162,41 @@ def bad(detail):
     return contacts.ApiError(400, "bad_notifications", detail)
 
 
-def clean_rules(value, before):
+def clean_rules(owner, value, before):
     """The rules the page sends, checked; a rule without an id is new."""
     if not isinstance(value, list) or len(value) > RULES_MAX:
         raise bad("rules")
     known = {rule["id"] for rule in before}
+    # Groups the rules had keep their ids after the group is deleted; a new
+    # one has to exist.
+    groups = {group["id"] for group in contacts.group_items(owner)} | {group for rule in before for group in rule.get("groups") or []}
     rules, seen = [], set()
     for entry in value:
         if not isinstance(entry, dict):
             raise bad("rules")
-        scope, kind, days, enabled = entry.get("scope"), entry.get("kind"), entry.get("days"), entry.get("enabled", True)
-        if scope not in SCOPES or kind not in KINDS:
+        scope, kind, days = entry.get("scope"), entry.get("kind"), entry.get("days")
+        enabled, include_hidden = entry.get("enabled", True), entry.get("include_hidden", False)
+        mode, chosen = entry.get("groups_mode", "any"), entry.get("groups", [])
+        if scope not in SCOPES or kind not in KINDS or mode not in GROUP_MODES:
             raise bad("rules")
         if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= DAYS_MAX:
             raise bad("days")
-        if not isinstance(enabled, bool):
+        if not isinstance(enabled, bool) or not isinstance(include_hidden, bool):
             raise bad("rules")
+        if not isinstance(chosen, list) or len(chosen) > GROUPS_PER_RULE or any(group not in groups for group in chosen):
+            raise bad("groups")
+        chosen = sorted(set(chosen))
+        if (mode == "any") != (not chosen):
+            raise bad("groups")
         rule_id = entry.get("id")
         if rule_id is None or rule_id not in known or not RULE_ID_RE.fullmatch(str(rule_id)):
             rule_id = secrets.token_hex(4)
-        if (scope, kind, days) in seen:
+        key = (scope, include_hidden, mode, tuple(chosen), kind, days)
+        if key in seen:
             raise contacts.ApiError(409, "notification_exists")
-        seen.add((scope, kind, days))
-        rules.append({"id": rule_id, "scope": scope, "kind": kind, "days": days, "enabled": enabled})
+        seen.add(key)
+        rules.append({"id": rule_id, "scope": scope, "include_hidden": include_hidden, "groups_mode": mode, "groups": chosen,
+                      "kind": kind, "days": days, "enabled": enabled})
     return rules
 
 
@@ -184,22 +206,12 @@ def save(owner, payload):
     item = prefs_item(owner)
     found = prefs(owner, item)
     if "rules" in payload:
-        found["rules"] = clean_rules(payload["rules"], found["rules"])
+        found["rules"] = clean_rules(owner, payload["rules"], found["rules"])
     if "sync_errors" in payload:
         if not isinstance(payload["sync_errors"], bool):
             raise bad("sync_errors")
         found["sync_errors"] = payload["sync_errors"]
-    if "hour" in payload:
-        hour = payload["hour"]
-        if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
-            raise bad("hour")
-        found["hour"] = hour
-    if "timezone" in payload:
-        zone = payload["timezone"]
-        if not isinstance(zone, str) or len(zone) > 64 or not TIMEZONE_RE.fullmatch(zone):
-            raise bad("timezone")
-        found["timezone"] = zone
-    # A new hour or zone may make today's reminder due again; "sent" keeps it
+    # A new time zone may make today's reminder due again; "sent" keeps it
     # from coming twice.
     record = {**found, "pk": contacts.user_pk(owner), "sk": "NOTIFY", "at": contacts.now_iso()}
     for key in ("sent", "test_at"):
@@ -254,12 +266,36 @@ def falls_on(month, day, when):
     return (month, day) == (2, 29) and (when.month, when.day) == (2, 28) and not leap
 
 
-def in_scope(scope, item, hidden):
-    if scope == "starred":
-        return bool(item.get("starred"))
-    if scope == "hidden":
-        return contacts.is_hidden(item, hidden)
-    return True
+class Groups:
+    """The groups of a user, read once for all their rules: the members
+    (CardDAV UIDs) of each, and which are hidden."""
+
+    def __init__(self, owner):
+        items = contacts.group_items(owner)
+        self.members = {group["id"]: set(group.get("members") or []) for group in items}
+        self.hidden = {group["id"] for group in items if group.get("hidden")}
+
+    def hiding(self, uid, chosen=()):
+        """Whether a hidden group other than the chosen ones has the card."""
+        return any(uid in self.members[group] for group in self.hidden if group not in chosen)
+
+    def has(self, uid, chosen):
+        return any(uid in self.members.get(group, ()) for group in chosen)
+
+
+def matches(rule, item, uid, groups):
+    if rule["scope"] == "starred" and not item.get("starred"):
+        return False
+    chosen = rule.get("groups") or []
+    mode = rule.get("groups_mode", "any")
+    if mode == "only" and not groups.has(uid, chosen):
+        return False
+    if mode == "except" and groups.has(uid, chosen):
+        return False
+    if rule.get("include_hidden"):
+        return True
+    # A hidden group chosen in "only" was chosen on purpose.
+    return not item.get("hidden") and not groups.hiding(uid, chosen if mode == "only" else ())
 
 
 def upcoming(owner, rules, today):
@@ -267,15 +303,18 @@ def upcoming(owner, rules, today):
     (days, date, name, kind, label, year) by day and name, each once."""
     if not rules:
         return []
-    hidden = contacts.hidden_uids(owner) if any(rule["scope"] == "hidden" for rule in rules) else frozenset()
+    groups = Groups(owner)
     fields = ["id", "uid", "prefix", "first", "middle", "last", "suffix", "company", "nickname", "emails", "phones",
               "birthday", "hidden_birthday", "dates", "starred", "hidden"]
     found = {}
     for item in contacts.all_current(owner, fields):
-        name = vcard.display_name(item) or contacts.first_value(item) or "—"
         events = card_events(item)
+        if not events:
+            continue
+        uid = contacts.dav_uid(item)
+        name = vcard.display_name(item) or contacts.first_value(item) or "—"
         for rule in rules:
-            if not in_scope(rule["scope"], item, hidden):
+            if not matches(rule, item, uid, groups):
                 continue
             when = today + timedelta(days=rule["days"])
             for kind, label, month, day, year in events:
@@ -309,11 +348,11 @@ def digest(words, events):
     return "\n\n".join(lines)
 
 
-def send(owner, subject, text):
+def send(owner, language, subject, text):
     sender = os.environ.get("SENDER", "")
     if not sender or contacts.demo():
         return False
-    words = contacts.ALERT_TEXT[contacts.user_language(owner)]
+    words = contacts.ALERT_TEXT[language]
     try:
         contacts.ses().send_email(
             FromEmailAddress=f"{words['sender']} <{sender}>",
@@ -334,15 +373,15 @@ def site():
     return os.environ.get("SITE_URL", "").rstrip("/")
 
 
-def reminder(owner, found, today):
+def reminder(owner, found, today, language):
     """Mails the events due; whether a mail went."""
     events = upcoming(owner, active_rules(found), today)
     if not events:
         return False
-    words = TEXT[contacts.user_language(owner)]
+    words = TEXT[language]
     first = events[0][2]
     subject = words["subject.one"].format(first=first) if len(events) == 1 else words["subject.many"].format(first=first, count=len(events) - 1)
-    return send(owner, subject, "\n\n".join([words["intro"], digest(words, events), words["settings"].format(site=site())]))
+    return send(owner, language, subject, "\n\n".join([words["intro"], digest(words, events), words["settings"].format(site=site())]))
 
 
 def test(owner):
@@ -355,12 +394,14 @@ def test(owner):
     if now - contacts.as_int(item.get("test_at")) < TEST_SECONDS:
         raise contacts.ApiError(429, "notifications_wait")
     found = prefs(owner, item)
-    words = TEXT[contacts.user_language(owner)]
-    events = upcoming(owner, active_rules(found), local_now(found["timezone"]).date())
+    attributes = contacts.user_attributes(owner)
+    language = contacts.user_language(owner, attributes)
+    words = TEXT[language]
+    events = upcoming(owner, active_rules(found), local_now(attributes.get("zoneinfo")).date())
     intro = words["test.intro"] if events else words["test.none"]
     text = "\n\n".join(part for part in (intro, digest(words, events) if events else "", words["settings"].format(site=site())) if part)
     contacts.table().put_item(Item={**item, "pk": contacts.user_pk(owner), "sk": "NOTIFY", "test_at": now})
-    if not send(owner, words["test.subject"], text):
+    if not send(owner, language, words["test.subject"], text):
         raise contacts.ApiError(502, "notifications_failed")
     return {"sent": True}
 
@@ -369,6 +410,8 @@ def test(owner):
 
 def local_now(zone, now=None):
     now = now or datetime.now(timezone.utc)
+    if not zone:
+        return now
     try:
         from zoneinfo import ZoneInfo
 
@@ -385,11 +428,12 @@ def notify_user(owner, now):
     if not active_rules(found):
         contacts.table().delete_item(Key={"pk": "NOTIFY", "sk": owner})
         return False
-    local = local_now(found["timezone"], now)
+    attributes = contacts.user_attributes(owner)
+    local = local_now(attributes.get("zoneinfo"), now)
     today = local.date().isoformat()
-    if local.hour != found["hour"] or item.get("sent") == today:
+    if local.hour != REMINDER_HOUR or item.get("sent") == today:
         return False
-    mailed = reminder(owner, found, local.date())
+    mailed = reminder(owner, found, local.date(), contacts.user_language(owner, attributes))
     # A day without events is done too.
     contacts.table().put_item(Item={**prefs_item(owner), "sent": today})
     return mailed

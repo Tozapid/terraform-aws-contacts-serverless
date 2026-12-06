@@ -197,10 +197,13 @@ def reset_users(owner):
         SoftwareTokenMfaSettings={"Enabled": False, "PreferredMfa": False},
     )
     cognito.admin_add_user_to_group(UserPoolId=pool, Username=username, GroupName=app.admin_group())
-    try:
-        cognito.admin_delete_user_attributes(UserPoolId=pool, Username=username, UserAttributeNames=["locale"])
-    except Exception:
-        logger.info("no language to clear")
+    # The language and the time zone of Settings → Display, one by one: a
+    # user without one of them still loses the other.
+    for name in ("locale", "zoneinfo"):
+        try:
+            cognito.admin_delete_user_attributes(UserPoolId=pool, Username=username, UserAttributeNames=[name])
+        except Exception:
+            logger.info("no %s to clear", name)
     cognito.admin_user_global_sign_out(UserPoolId=pool, Username=username)
 
 

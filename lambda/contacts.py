@@ -695,16 +695,22 @@ def sync_failed_state(owner, service, state, status, error):
     return changes
 
 
-def user_language(owner):
-    """The language the user picked on the page; English when there is none
-    or it cannot be read."""
+def user_attributes(owner):
+    """The Cognito attributes of the user, such as locale and zoneinfo, which
+    the page sets in Settings → Display; none when they cannot be read."""
     try:
         user = cognito().admin_get_user(UserPoolId=env("USER_POOL_ID"), Username=owner)
     except Exception:
-        logger.warning("language of %s not read", owner, exc_info=True)
-        return ALERT_LANGUAGE
-    locale = next((item.get("Value", "") for item in user.get("UserAttributes") or [] if item.get("Name") == "locale"), "")
-    code = locale[:2].lower()
+        logger.warning("attributes of %s not read", owner, exc_info=True)
+        return {}
+    return {item.get("Name"): item.get("Value", "") for item in user.get("UserAttributes") or []}
+
+
+def user_language(owner, attributes=None):
+    """The language the user picked on the page; English when there is none
+    or it cannot be read."""
+    attributes = user_attributes(owner) if attributes is None else attributes
+    code = (attributes.get("locale") or "")[:2].lower()
     return code if code in ALERT_TEXT else ALERT_LANGUAGE
 
 

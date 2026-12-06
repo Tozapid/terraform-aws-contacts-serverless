@@ -51,6 +51,11 @@
   const PHOTO_SIZE = 1024;
   const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   let language = i18n.fallback;
+  // The time zone of the account (the Cognito attribute zoneinfo), in which
+  // the page shows times and the reminders come at 9:00; the browser's until
+  // the account has one.
+  const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  let timeZone = browserZone;
   let pool = null;
   let toastTimer = null;
   let searchTimer = null;
@@ -107,15 +112,59 @@
     return found || i18n.fallback;
   }
 
+  // The language and the time zone of the account, both Cognito attributes
+  // that Settings → Display sets. An account without a time zone gets the
+  // browser's, so that its reminders come at 9:00 there.
   async function loadLanguage() {
     try {
       const { user } = await currentUser();
       const attributes = await cognito((done) => user.getUserAttributes(done));
-      const locale = (attributes || []).find((attribute) => attribute.getName() === "locale");
-      if (locale) setLanguage(locale.getValue());
+      const value = (name) => ((attributes || []).find((attribute) => attribute.getName() === name) || { getValue: () => "" }).getValue();
+      if (value("locale")) setLanguage(value("locale"));
+      if (value("zoneinfo") && knownZone(value("zoneinfo"))) timeZone = value("zoneinfo");
+      else await cognito((done) => user.updateAttributes([{ Name: "zoneinfo", Value: browserZone }], done));
     } catch (error) {
-      // The language of this browser stays.
+      // The language and the time zone of this browser stay.
     }
+  }
+
+  async function saveZone(zone) {
+    try {
+      const { user } = await currentUser();
+      await cognito((done) => user.updateAttributes([{ Name: "zoneinfo", Value: zone }], done));
+      timeZone = zone;
+      toast(t("display.zoneSaved"));
+    } catch (error) {
+      toast(authMessage(error));
+    }
+  }
+
+  function knownZone(zone) {
+    try {
+      new Intl.DateTimeFormat("en", { timeZone: zone });
+      return true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // Every time zone the browser knows, with its offset now, such as
+  // "Europe/Moscow (GMT+3)", by offset and name.
+  function zoneOptions() {
+    const zones = typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("timeZone") : [];
+    const all = [...new Set([...zones, browserZone, timeZone, "UTC"])];
+    const now = new Date();
+    const offset = (zone) => {
+      const part = new Intl.DateTimeFormat("en", { timeZone: zone, timeZoneName: "shortOffset" }).formatToParts(now).find((one) => one.type === "timeZoneName");
+      return part ? part.value : "GMT";
+    };
+    const minutes = (text) => {
+      const match = /GMT([+-])(\d+)(?::(\d+))?/.exec(text);
+      return match ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3] || 0)) : 0;
+    };
+    return all.map((zone) => ({ zone, offset: offset(zone) }))
+      .sort((a, b) => minutes(a.offset) - minutes(b.offset) || a.zone.localeCompare(b.zone))
+      .map(({ zone, offset }) => [zone, `${zone.replace(/_/g, " ")} (${offset})`]);
   }
 
   async function saveLanguage(code) {
@@ -167,7 +216,7 @@
   function when(value) {
     if (!value) return "";
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short" });
+    return Number.isNaN(date.getTime()) ? value : date.toLocaleString(language, { dateStyle: "medium", timeStyle: "short", timeZone });
   }
 
   // A modal window over the page; fill() replaces its contents.
@@ -3440,7 +3489,7 @@
     // Visitors of the demo share one account: none may change its password or
     // lock it behind their own authenticator app.
     const sections = config.demo ? [] : [["password", t("password.title")], ["mfa", t("mfa.title")]];
-    sections.push(["language", t("language.title")], ["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
+    sections.push(["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
     sections.push(["version", t("version.title")]);
     let current = sections.some(([key]) => key === section) ? section : sections[0][0];
@@ -3454,7 +3503,7 @@
       if (event.key === "Escape") close();
     };
     const wrap = el("div", { class: "dialog-wrap", onclick: (event) => { if (event.target === wrap) close(); } }, [
-      el("section", { class: "dialog wide", role: "dialog", "aria-modal": "true", "aria-label": t("account.title") }, [
+      el("section", { class: "dialog wide settings-dialog", role: "dialog", "aria-modal": "true", "aria-label": t("account.title") }, [
         el("header", { class: "dialog-head" }, [
           el("h2", {}, t("account.title")),
           el("button", { type: "button", class: "icon-button", onclick: close }, t("close")),
@@ -3477,22 +3526,18 @@
       body.replaceChildren();
       if (current === "password") body.append(passwordForm());
       else if (current === "mfa") showMfa(body);
-      else if (current === "display") showDisplay(body);
+      else if (current === "display") showDisplay(body, () => {
+        // Everything on screen is redrawn in the new language.
+        close();
+        render();
+        showAccount("display");
+      });
       else if (current === "sync") showSync(body);
       else if (current === "notifications") showNotifications(body);
       else if (current === "trash") showTrash(body);
       else if (current === "export") showExport(body);
       else if (current === "users") showUsers(body);
       else if (current === "version") showVersion(body);
-      else {
-        body.append(languagePicker(async (code) => {
-          await saveLanguage(code);
-          // Everything on screen is redrawn in the new language.
-          close();
-          render();
-          showAccount("language");
-        }));
-      }
     }
     document.querySelector(".dialog-wrap")?.remove();
     document.addEventListener("keydown", onKey);
@@ -3501,7 +3546,9 @@
   }
 
   // How names are shown; kept in this browser. The sort is above the list.
-  function showDisplay(part) {
+  // The language and the time zone belong to the account (Cognito); how
+  // names are shown is kept in this browser.
+  function showDisplay(part, redraw) {
     const radios = (key, value, options) => el("fieldset", { class: "group" }, [
       el("legend", {}, t("display." + key)),
       ...options.map((option) => el("label", { class: "check" }, [
@@ -3519,6 +3566,25 @@
       ])),
     ]);
     fill(part, [
+      el("fieldset", { class: "group" }, [
+        el("legend", {}, t("language.title")),
+        languagePicker(async (code) => {
+          await saveLanguage(code);
+          redraw();
+        }),
+      ]),
+      el("fieldset", { class: "group" }, [
+        el("legend", {}, t("display.zone")),
+        el("select", {
+          class: "lang-select",
+          "aria-label": t("display.zone"),
+          onchange: async (event) => {
+            await saveZone(event.target.value);
+            showDisplay(part, redraw);
+          },
+        }, zoneOptions().map(([zone, text]) => el("option", { value: zone, selected: zone === timeZone }, text))),
+        el("p", { class: "muted small" }, timeZone === browserZone ? t("display.zoneHint") : t("display.zoneOther", { zone: browserZone })),
+      ]),
       radios("order", nameOrder(), ["first", "last"]),
       el("label", { class: "check" }, [
         el("input", {
@@ -3535,41 +3601,59 @@
     ]);
   }
 
-  // Notifications by mail. Each reminder is a rule on a line of its own —
-  // which contacts, which events of the calendar, how many days before — that
-  // can be turned off or deleted; one more is put together on the last line.
-  // The mails about a failing sync are a switch of their own. Every change is
-  // saved at once, with the time zone of this browser, in which the reminder
-  // comes at the hour chosen.
-  const NOTIFY_SCOPES = ["all", "starred", "hidden"];
+  // Notifications by mail. Each reminder is a rule on a line of its own that
+  // can be turned off or deleted: which contacts (the active ones or only the
+  // starred, the hidden ones too if asked), which groups (any, only some, or
+  // all but some), which events of the calendar and how many days before.
+  // One more is put together on the last line. The mails about a failing
+  // sync are a switch of their own. Every change is saved at once. The
+  // reminder comes at 9:00 in the time zone of Settings → Display.
+  const NOTIFY_SCOPES = ["active", "starred"];
+  const NOTIFY_GROUP_MODES = ["any", "only", "except"];
   const NOTIFY_KINDS = ["birthdays", "anniversaries", "dates"];
 
   function notifyDays(days) {
     return days === 0 ? t("notify.day.0") : days === 1 ? t("notify.day.1") : t("notify.day.n", { count: days });
   }
 
+  function notifyRuleText(rule) {
+    const parts = [t(`notify.scope.${rule.scope}${rule.include_hidden ? ".hidden" : ""}`)];
+    if (rule.groups_mode !== "any") {
+      const names = rule.groups.map((id) => {
+        const group = state.groups.find((one) => one.id === id);
+        return group ? `«${group.name}»` : t("notify.groupDeleted");
+      });
+      parts.push(t("notify.groups." + rule.groups_mode + ".text", { groups: names.join(", ") }));
+    }
+    parts.push(t("notify.kind." + rule.kind), notifyDays(rule.days));
+    return parts.join(" · ");
+  }
+
   async function showNotifications(part) {
     part.replaceChildren(el("p", { class: "muted" }, t("loading")));
     let prefs;
     try {
-      prefs = await api("/notifications");
+      [prefs] = await Promise.all([api("/notifications"), loadGroups()]);
     } catch (error) {
       part.replaceChildren(el("p", { class: "error" }, error.message));
       return;
     }
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     // What the line to add a rule holds, kept while the tab is redrawn.
-    const draft = { scope: "all", kind: "birthdays", when: "0", days: 2 };
+    const draft = { scope: "active", include_hidden: false, groups_mode: "any", groups: [], kind: "birthdays", when: "0", days: 2 };
     const save = async (change, done) => {
       try {
-        prefs = await api("/notifications", { method: "PUT", body: { ...change, timezone: zone } });
+        prefs = await api("/notifications", { method: "PUT", body: change });
         toast(done || t("notify.saved"));
+        if (done === t("notify.added")) Object.assign(draft, { groups_mode: "any", groups: [] });
       } catch (error) {
         toast(error.message);
       }
       draw();
     };
-    const plain = (rule) => ({ id: rule.id, scope: rule.scope, kind: rule.kind, days: rule.days, enabled: rule.enabled });
+    const plain = (rule) => ({
+      id: rule.id, scope: rule.scope, include_hidden: rule.include_hidden, groups_mode: rule.groups_mode, groups: rule.groups,
+      kind: rule.kind, days: rule.days, enabled: rule.enabled,
+    });
     const test = async (event) => {
       const button = event.target;
       button.disabled = true;
@@ -3585,8 +3669,7 @@
       options.map(([key, text]) => el("option", { value: key, selected: key === value }, text)));
 
     function ruleRow(rule) {
-      const others = prefs.rules.filter((other) => other.id !== rule.id);
-      const text = [t("notify.scope." + rule.scope), t("notify.kind." + rule.kind), notifyDays(rule.days)].join(" · ");
+      const text = notifyRuleText(rule);
       return el("li", { class: rule.enabled ? "notify-rule" : "notify-rule off" }, [
         el("label", { class: "check" }, [
           el("input", {
@@ -3603,8 +3686,34 @@
           class: "icon-button remove",
           title: t("notify.delete"),
           "aria-label": t("notify.delete") + ": " + text,
-          onclick: () => save({ rules: others.map(plain) }, t("notify.deleted")),
+          onclick: () => save({ rules: prefs.rules.filter((other) => other.id !== rule.id).map(plain) }, t("notify.deleted")),
         }, "✕"),
+      ]);
+    }
+
+    // The groups of "only" and "except": a list with checkboxes that opens
+    // under its button, so that the line stays one line.
+    function groupPicker() {
+      const summary = draft.groups.length
+        ? draft.groups.map((id) => (state.groups.find((group) => group.id === id) || {}).name).filter(Boolean).join(", ")
+        : t("notify.groups.pick");
+      return el("details", { class: "notify-groups" }, [
+        el("summary", { class: "lang-select" }, summary),
+        el("div", { class: "notify-groups-list" }, state.groups.length ? state.groups.map((group) => el("label", { class: "check" }, [
+          el("input", {
+            type: "checkbox",
+            checked: draft.groups.includes(group.id),
+            onchange: (event) => {
+              draft.groups = event.target.checked ? [...draft.groups, group.id] : draft.groups.filter((id) => id !== group.id);
+              const open = event.target.closest("details");
+              open.querySelector("summary").textContent = draft.groups.length
+                ? draft.groups.map((id) => (state.groups.find((one) => one.id === id) || {}).name).join(", ")
+                : t("notify.groups.pick");
+            },
+          }),
+          group.name,
+          group.hidden ? el("span", { class: "muted small" }, " · " + t("groups.hiddenBadge")) : null,
+        ])) : el("p", { class: "muted small" }, t("notify.groups.none"))),
       ]);
     }
 
@@ -3620,10 +3729,29 @@
           toast(t("notify.badDays"));
           return;
         }
-        save({ rules: [...prefs.rules.map(plain), { scope: draft.scope, kind: draft.kind, days: count, enabled: true }] }, t("notify.added"));
+        if (draft.groups_mode !== "any" && !draft.groups.length) {
+          toast(t("notify.groups.pickFirst"));
+          return;
+        }
+        save({
+          rules: [...prefs.rules.map(plain), {
+            scope: draft.scope, include_hidden: draft.include_hidden,
+            groups_mode: draft.groups_mode, groups: draft.groups_mode === "any" ? [] : draft.groups,
+            kind: draft.kind, days: count, enabled: true,
+          }],
+        }, t("notify.added"));
       };
       return el("div", { class: "notify-add" }, [
         select(draft.scope, NOTIFY_SCOPES.map((key) => [key, t("notify.scope." + key)]), (value) => { draft.scope = value; }, t("notify.whose")),
+        el("label", { class: "check" }, [
+          el("input", { type: "checkbox", checked: draft.include_hidden, onchange: (event) => { draft.include_hidden = event.target.checked; } }),
+          t("notify.includeHidden"),
+        ]),
+        select(draft.groups_mode, NOTIFY_GROUP_MODES.map((key) => [key, t("notify.groups." + key)]), (value) => {
+          draft.groups_mode = value;
+          draw();
+        }, t("notify.whichGroups")),
+        draft.groups_mode !== "any" ? groupPicker() : null,
         select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
         select(draft.when, [["0", t("notify.day.0")], ["1", t("notify.day.1")], ["other", t("notify.day.other")]], (value) => {
           draft.when = value;
@@ -3641,12 +3769,7 @@
         el("h3", { class: "sync-title notify-title" }, t("notify.reminders")),
         prefs.rules.length ? el("ul", { class: "notify-rules" }, prefs.rules.map(ruleRow)) : el("p", { class: "muted small" }, t("notify.none")),
         addRow(),
-        el("div", { class: "notify-hour" }, [
-          t("notify.hour"),
-          select(String(prefs.hour), Array.from({ length: 24 }, (_, hour) => [String(hour), String(hour).padStart(2, "0") + ":00"]),
-            (value) => save({ hour: Number(value) }), t("notify.hour")),
-          el("span", { class: "muted small" }, t("notify.zone", { zone: prefs.timezone === zone ? zone : `${prefs.timezone} → ${zone}` })),
-        ]),
+        el("p", { class: "muted small" }, t("notify.time", { zone: timeZone.replace(/_/g, " ") })),
         el("h3", { class: "sync-title" }, t("notify.system")),
         el("label", { class: "check" }, [
           el("input", { type: "checkbox", checked: prefs.sync_errors, onchange: (event) => save({ sync_errors: event.target.checked }) }),

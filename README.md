@@ -84,13 +84,18 @@ In production a sync with Google or iCloud that fails tells its user by mail thr
 - at once when the sign-in is lost (Google revoked the token, the app-specific password of Apple was revoked): no later sync mends it;
 - after `sync_alert_failures` (3) failures in a row for any other error, about 15 minutes, so that a blip of the service passes without a mail.
 
-The state of the sync counts the failures (`failures`, `alerted`); a sync that works, or connecting again, resets them. The mail is in the language the user picked on the page (the Cognito attribute `locale`), else in English. A mail that SES refuses is logged and tried again at the next failure. A user can turn these mails off in Settings → Notifications.
+The state of the sync counts the failures (`failures`, `alerted`); a sync that works, or connecting again, resets them. The mail is in the language the user picked in Settings → Display (the Cognito attribute `locale`), else in English. A mail that SES refuses is logged and tried again at the next failure. A user can turn these mails off in Settings → Notifications.
 
 ### Notifications
 
 Settings → Notifications chooses what a user hears about by mail, from the same `sender_address`:
 
-- reminders, each a rule on a line of its own: which contacts (all, starred or hidden), which events of the calendar of the page (birthdays, anniversaries or other dates) and when (on the day, a day before or any number of days up to 365). A rule can be turned off or deleted. At the hour chosen, in the time zone of the browser, one mail a day with every event that a rule makes due, each once; none on a day without events. A date kept out of the calendars of Google and Apple is reminded of too, as the calendar of the page shows it; a hidden contact is one marked hidden or in a hidden group;
+- reminders, each a rule on a line of its own that can be turned off or deleted:
+  - which contacts: all active ones (not hidden) or only the starred, and with "including hidden" the hidden ones too (marked hidden, or in a hidden group);
+  - which groups: any, only the members of some groups, or all but the members of some groups. A hidden group chosen in "only from groups" counts as chosen on purpose; a group deleted since is left out;
+  - which events of the calendar of the page: birthdays, anniversaries or other dates; and when: on the day, a day before or any number of days up to 365.
+
+  At 9:00 in the user's time zone (Settings → Display, the Cognito attribute `zoneinfo`; the browser's at the first sign-in), one mail a day with every event that a rule makes due, each once; none on a day without events. A date kept out of the calendars of Google and Apple is reminded of too, as the calendar of the page shows it;
 - system notifications: the sync alerts above, on unless turned off.
 
 `notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.
