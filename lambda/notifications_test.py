@@ -162,6 +162,20 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual(self.ses.sent, [])
         self.assertEqual(notifications.prefs_item(OWNER)["sent"], "2026-12-06")
 
+    def test_any_and_hidden_dates(self):
+        self.create(first="День", birthday="1990-12-06")
+        self.create(first="Скрытый-день", hidden_birthday="1991-12-06")
+        self.create(first="Годовщина", dates=[{"label": "anniversary", "value": "2010-12-06"}])
+        self.create(first="Скрытая-дата", dates=[{"label": "Знакомство", "value": "--12-06", "hidden": True}])
+
+        def kinds(kind):
+            return [event[2].split()[0] for event in notifications.upcoming(OWNER, [rule(kind=kind)], date(2026, 12, 6))]
+
+        self.assertEqual(kinds("any"), ["Годовщина", "День", "Скрытая-дата", "Скрытый-день"])
+        self.assertEqual(kinds("hidden"), ["Скрытая-дата", "Скрытый-день"])
+        self.assertEqual(kinds("birthdays"), ["День", "Скрытый-день"])
+        self.assertEqual(kinds("dates"), ["Скрытая-дата"])
+
     def test_29_february(self):
         self.create(birthday="2000-02-29")
         rules = [rule()]

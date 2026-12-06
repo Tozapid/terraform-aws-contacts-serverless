@@ -18,8 +18,11 @@ partition:
                                    hidden for the rule. A group deleted
                                    since is left out;
                    kind            birthdays, anniversaries (the dates
-                                   labelled "anniversary") or dates (every
-                                   other date of the cards);
+                                   labelled "anniversary"), dates (every
+                                   other date of the cards), any (all of
+                                   them) or hidden (the dates kept out of
+                                   the calendars of Google and Apple: a
+                                   hidden birthday, a date marked hidden);
                    days            how many days before; 0 is the day itself;
   sync_errors      the mail about a sync with Google or iCloud that fails
                    (contacts.send_sync_alert); on unless turned off;
@@ -52,7 +55,7 @@ logger.setLevel(logging.INFO)
 SCOPES = ("active", "starred")
 GROUP_MODES = ("any", "only", "except")
 GROUPS_PER_RULE = 20
-KINDS = ("birthdays", "anniversaries", "dates")
+KINDS = ("birthdays", "anniversaries", "dates", "any", "hidden")
 DAYS_MAX = 365
 RULES_MAX = 30
 RULE_ID_RE = re.compile(r"^[0-9a-f]{8}$")
@@ -242,20 +245,25 @@ def kind_of(label):
 
 
 def card_events(item):
-    """(kind, label, month, day, year or None) of every birthday and date of a card."""
+    """(kind, label, month, day, year or None, hidden) of every birthday and
+    date of a card; hidden: kept out of the calendars of Google and Apple."""
     found = []
 
-    def add(value, kind, label):
+    def add(value, kind, label, hidden):
         match = contacts.DATE_RE.fullmatch(value or "")
         if match:
-            found.append((kind, label, int(match.group(2)), int(match.group(3)), None if match.group(1) == "-" else int(match.group(1))))
+            found.append((kind, label, int(match.group(2)), int(match.group(3)), None if match.group(1) == "-" else int(match.group(1)), hidden))
 
-    for key in ("birthday", "hidden_birthday"):
-        add(item.get(key), "birthdays", "birthday")
+    add(item.get("birthday"), "birthdays", "birthday", False)
+    add(item.get("hidden_birthday"), "birthdays", "birthday", True)
     for entry in item.get("dates") or []:
         label = entry.get("label") or "other"
-        add(entry.get("value"), kind_of(label), label)
+        add(entry.get("value"), kind_of(label), label, bool(entry.get("hidden")))
     return found
+
+
+def kind_matches(rule_kind, kind, hidden):
+    return rule_kind == "any" or (rule_kind == "hidden" and hidden) or rule_kind == kind
 
 
 def falls_on(month, day, when):
@@ -317,8 +325,8 @@ def upcoming(owner, rules, today):
             if not matches(rule, item, uid, groups):
                 continue
             when = today + timedelta(days=rule["days"])
-            for kind, label, month, day, year in events:
-                if kind == rule["kind"] and falls_on(month, day, when):
+            for kind, label, month, day, year, hidden in events:
+                if kind_matches(rule["kind"], kind, hidden) and falls_on(month, day, when):
                     # Two rules may name one event: it is told once.
                     found[(item.get("id"), kind, label, month, day, rule["days"])] = (rule["days"], when, name, kind, label, year)
     return sorted(found.values(), key=lambda event: (event[0], event[2].casefold(), event[4]))

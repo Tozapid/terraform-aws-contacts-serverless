@@ -3621,7 +3621,10 @@
   // reminder comes at 9:00 in the time zone of Settings → Display.
   const NOTIFY_SCOPES = ["active", "starred"];
   const NOTIFY_GROUP_MODES = ["any", "only", "except"];
-  const NOTIFY_KINDS = ["birthdays", "anniversaries", "dates"];
+  const NOTIFY_KINDS = ["any", "birthdays", "anniversaries", "dates", "hidden"];
+  // When: the day itself, a day, three or seven days before, or another
+  // number of days.
+  const NOTIFY_WHEN = ["0", "1", "3", "7"];
 
   function notifyDays(days) {
     return days === 0 ? t("notify.day.0") : days === 1 ? t("notify.day.1") : t("notify.day.n", { count: days });
@@ -3764,7 +3767,7 @@
         }, t("notify.whichGroups")),
         draft.groups_mode !== "any" ? groupPicker() : null,
         select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
-        select(draft.when, [["0", t("notify.day.0")], ["1", t("notify.day.1")], ["other", t("notify.day.other")]], (value) => {
+        select(draft.when, [...NOTIFY_WHEN.map((days) => [days, notifyDays(Number(days))]), ["other", t("notify.day.other")]], (value) => {
           draft.when = value;
           draw();
         }, t("notify.when")),
