@@ -9,6 +9,8 @@
   const root = document.getElementById("root");
   const state = {
     me: null,
+    // The settings of the account (/api/settings): the time zone.
+    settings: { timezone_auto: true, timezone: "" },
     contacts: new Map(),
     loaded: false,
     query: "",
@@ -51,9 +53,9 @@
   const PHOTO_SIZE = 1024;
   const MONTHS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   let language = i18n.fallback;
-  // The time zone of the account (the Cognito attribute zoneinfo), in which
-  // the page shows times and the reminders come at 9:00; the browser's until
-  // the account has one.
+  // The time zone of the account (its settings, /api/settings), in which the
+  // page shows times and the reminders come at 9:00: chosen in Settings →
+  // Display, or the browser's when it is set to automatic.
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
   let timeZone = browserZone;
   let pool = null;
@@ -112,30 +114,37 @@
     return found || i18n.fallback;
   }
 
-  // The language and the time zone of the account, both Cognito attributes
-  // that Settings → Display sets. An account without a time zone gets the
-  // browser's, so that its reminders come at 9:00 there.
   async function loadLanguage() {
     try {
       const { user } = await currentUser();
       const attributes = await cognito((done) => user.getUserAttributes(done));
-      const value = (name) => ((attributes || []).find((attribute) => attribute.getName() === name) || { getValue: () => "" }).getValue();
-      if (value("locale")) setLanguage(value("locale"));
-      if (value("zoneinfo") && knownZone(value("zoneinfo"))) timeZone = value("zoneinfo");
-      else await cognito((done) => user.updateAttributes([{ Name: "zoneinfo", Value: browserZone }], done));
+      const locale = (attributes || []).find((attribute) => attribute.getName() === "locale");
+      if (locale) setLanguage(locale.getValue());
     } catch (error) {
-      // The language and the time zone of this browser stay.
+      // The language of this browser stays.
     }
   }
 
-  async function saveZone(zone) {
+  // The time zone of the settings that /me brings. In automatic mode the
+  // account follows the browser: a new one is written for the reminders.
+  function applyZone(settings) {
+    state.settings = settings || { timezone_auto: true, timezone: "" };
+    const chosen = state.settings.timezone;
+    timeZone = !state.settings.timezone_auto && chosen && knownZone(chosen) ? chosen : browserZone;
+    if (state.settings.timezone_auto && chosen !== browserZone) {
+      api("/settings", { method: "PUT", body: { timezone: browserZone } }).then((saved) => { state.settings = saved; }, () => {});
+    }
+  }
+
+  // "auto" or the name of a zone.
+  async function saveZone(value) {
+    const body = value === "auto" ? { timezone_auto: true, timezone: browserZone } : { timezone_auto: false, timezone: value };
     try {
-      const { user } = await currentUser();
-      await cognito((done) => user.updateAttributes([{ Name: "zoneinfo", Value: zone }], done));
-      timeZone = zone;
+      state.settings = await api("/settings", { method: "PUT", body });
+      timeZone = value === "auto" ? browserZone : value;
       toast(t("display.zoneSaved"));
     } catch (error) {
-      toast(authMessage(error));
+      toast(error.message);
     }
   }
 
@@ -3487,8 +3496,9 @@
 
   function showAccount(section) {
     // Visitors of the demo share one account: none may change its password or
-    // lock it behind their own authenticator app.
-    const sections = config.demo ? [] : [["password", t("password.title")], ["mfa", t("mfa.title")]];
+    // lock it behind their own authenticator app. The password and two-factor
+    // authentication share one tab.
+    const sections = config.demo ? [] : [["security", t("security.title")]];
     sections.push(["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
     sections.push(["version", t("version.title")]);
@@ -3524,8 +3534,7 @@
         },
       }, label)));
       body.replaceChildren();
-      if (current === "password") body.append(passwordForm());
-      else if (current === "mfa") showMfa(body);
+      if (current === "security") showSecurity(body);
       else if (current === "display") showDisplay(body, () => {
         // Everything on screen is redrawn in the new language.
         close();
@@ -3582,8 +3591,10 @@
             await saveZone(event.target.value);
             showDisplay(part, redraw);
           },
-        }, zoneOptions().map(([zone, text]) => el("option", { value: zone, selected: zone === timeZone }, text))),
-        el("p", { class: "muted small" }, timeZone === browserZone ? t("display.zoneHint") : t("display.zoneOther", { zone: browserZone })),
+        }, [
+          el("option", { value: "auto", selected: state.settings.timezone_auto }, t("display.zoneAuto", { zone: browserZone.replace(/_/g, " ") })),
+          ...zoneOptions().map(([zone, text]) => el("option", { value: zone, selected: !state.settings.timezone_auto && zone === timeZone }, text)),
+        ]),
       ]),
       radios("order", nameOrder(), ["first", "last"]),
       el("label", { class: "check" }, [
@@ -4249,6 +4260,15 @@
     ]);
   }
 
+  function showSecurity(part) {
+    const mfa = el("div");
+    part.replaceChildren(
+      el("section", { class: "settings-group" }, [el("h3", {}, t("password.title")), passwordForm()]),
+      el("section", { class: "settings-group" }, [el("h3", {}, t("mfa.title")), mfa]),
+    );
+    showMfa(mfa);
+  }
+
   function passwordForm() {
     const error = el("p", { class: "error", role: "alert" });
     const current = el("input", { type: "password", autocomplete: "current-password", required: true });
@@ -4382,6 +4402,7 @@
       // The calls of the API stay one after another, as a warm function
       // takes one at a time and a second at once would start a cold one.
       [, state.me] = await Promise.all([loadLanguage(), api("/me")]);
+      applyZone(state.me.settings);
       // The text about the app is for the page before the sign-in.
       const about = document.getElementById("about");
       if (about) about.remove();

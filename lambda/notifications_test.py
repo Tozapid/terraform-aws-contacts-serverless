@@ -25,7 +25,7 @@ class NotificationsTest(unittest.TestCase):
         fakes.ApiTest.setUp(self)
         self.ses = fakes.FakeSes()
         contacts._ses = self.ses
-        # The Cognito attributes that Settings → Display sets: locale, zoneinfo.
+        # The Cognito attributes: locale, the language of the page.
         self.attributes = {}
         self.cognito.admin_get_user = lambda UserPoolId, Username: {
             "Username": Username, "UserAttributes": [{"Name": name, "Value": value} for name, value in self.attributes.get(Username, {}).items()]}
@@ -73,7 +73,8 @@ class NotificationsTest(unittest.TestCase):
         self.create(first="Иван", birthday="--12-09", starred=True)
         self.create(first="Олег", dates=[{"label": "anniversary", "value": "2016-12-07"}, {"label": "Знакомство", "value": "--12-07", "hidden": True}])
         self.save(rules=[rule(days=1), rule(kind="anniversaries", days=1), rule(kind="dates", days=1), rule(scope="starred", days=3)])
-        self.attributes[OWNER] = {"locale": "ru", "zoneinfo": "Europe/Moscow"}
+        self.attributes[OWNER] = {"locale": "ru"}
+        self.assertEqual(self.call("PUT", "/api/settings", {"timezone_auto": False, "timezone": "Europe/Moscow"})[0], 200)
         # 9:00 in Moscow is 6:00 UTC on 6 December.
         self.assertEqual(self.run_hour((2026, 12, 6, 5)), [])
         self.assertEqual(self.run_hour((2026, 12, 6, 6)), [OWNER])
@@ -84,8 +85,8 @@ class NotificationsTest(unittest.TestCase):
         self.assertIn("Через 3 дн., 2026-12-09:\n• Иван Петрова — день рождения\n\nНастройки → Оповещения: https://contacts.example.com", mail["text"])
         # Once a day.
         self.assertEqual(self.run_hour((2026, 12, 6, 6)), [])
-        # No time zone chosen: 9:00 UTC, the day is done then.
-        self.attributes[OWNER] = {}
+        # No time zone: 9:00 UTC, the day is done then.
+        self.table.delete_item(Key={"pk": "USER#" + OWNER, "sk": "SETTINGS"})
         self.run_hour((2026, 12, 7, 8))
         self.assertEqual(notifications.prefs_item(OWNER)["sent"], "2026-12-06")
         self.run_hour((2026, 12, 7, 9))
@@ -101,6 +102,18 @@ class NotificationsTest(unittest.TestCase):
 
     def names(self, *rules):
         return [event[2].split()[0] for event in notifications.upcoming(OWNER, [rule(**one) for one in rules], date(2026, 12, 6))]
+
+    def test_settings_of_the_account(self):
+        status, me = self.call("GET", "/api/me")
+        self.assertEqual(me["settings"], {"timezone_auto": True, "timezone": ""})
+        status, data = self.call("PUT", "/api/settings", {"timezone": "Europe/Moscow"})
+        self.assertEqual((status, data), (200, {"timezone_auto": True, "timezone": "Europe/Moscow"}))
+        status, data = self.call("PUT", "/api/settings", {"timezone_auto": False})
+        self.assertEqual(data, {"timezone_auto": False, "timezone": "Europe/Moscow"})
+        for bad in ({"timezone": "Mars/Olympus"}, {"timezone": "../etc"}, {"timezone": 3}, {"timezone_auto": "yes"}):
+            status, data = self.call("PUT", "/api/settings", bad)
+            self.assertEqual((status, data["code"]), (400, "bad_settings"), bad)
+        self.assertEqual(self.call("GET", "/api/settings", email=OTHER)[1]["timezone"], "")
 
     def test_starred_active_and_hidden(self):
         self.create(first="Обычный", birthday="1990-12-06")

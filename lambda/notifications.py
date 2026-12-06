@@ -29,8 +29,8 @@ partition:
 A user with a rule that is on is also listed under pk = NOTIFY, sk = <email>,
 so that the function that EventBridge wakes every hour reads that list
 instead of the whole table. At REMINDER_HOUR (9:00) in the user's time zone,
-the Cognito attribute zoneinfo that Settings → Display sets (UTC without
-one), the user gets one mail with every event that some rule of theirs makes
+which Settings → Display keeps in sk = SETTINGS (UTC without one), the user
+gets one mail with every event that some rule of theirs makes
 due, each once, none on a day without events. The calendar of the page is the reference: an event kept out of the
 calendars of Google and Apple is reminded of too, and 29 February falls on
 the 28th in other years. Mails go through SES from SENDER, in the language the user picked on the
@@ -394,10 +394,9 @@ def test(owner):
     if now - contacts.as_int(item.get("test_at")) < TEST_SECONDS:
         raise contacts.ApiError(429, "notifications_wait")
     found = prefs(owner, item)
-    attributes = contacts.user_attributes(owner)
-    language = contacts.user_language(owner, attributes)
+    language = contacts.user_language(owner)
     words = TEXT[language]
-    events = upcoming(owner, active_rules(found), local_now(attributes.get("zoneinfo")).date())
+    events = upcoming(owner, active_rules(found), local_now(contacts.user_settings(owner)["timezone"]).date())
     intro = words["test.intro"] if events else words["test.none"]
     text = "\n\n".join(part for part in (intro, digest(words, events) if events else "", words["settings"].format(site=site())) if part)
     contacts.table().put_item(Item={**item, "pk": contacts.user_pk(owner), "sk": "NOTIFY", "test_at": now})
@@ -428,12 +427,11 @@ def notify_user(owner, now):
     if not active_rules(found):
         contacts.table().delete_item(Key={"pk": "NOTIFY", "sk": owner})
         return False
-    attributes = contacts.user_attributes(owner)
-    local = local_now(attributes.get("zoneinfo"), now)
+    local = local_now(contacts.user_settings(owner)["timezone"], now)
     today = local.date().isoformat()
     if local.hour != REMINDER_HOUR or item.get("sent") == today:
         return False
-    mailed = reminder(owner, found, local.date(), contacts.user_language(owner, attributes))
+    mailed = reminder(owner, found, local.date(), contacts.user_language(owner))
     # A day without events is done too.
     contacts.table().put_item(Item={**prefs_item(owner), "sent": today})
     return mailed

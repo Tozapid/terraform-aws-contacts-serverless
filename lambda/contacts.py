@@ -16,7 +16,8 @@ sk = REV#<id>#<time>#<rand>  every create, save, delete, restore and import:
                    changed;
 sk = DELETED#<id>  a deleted card: its name and when, so that it can be found
                    and restored with its history.
-sk = NOTIFY        the choice of Settings → Notifications (notifications.py).
+sk = NOTIFY        the choice of Settings → Notifications (notifications.py);
+sk = SETTINGS      the settings of the account: the time zone.
 
 The page has every card of the user and searches them itself; the server
 searches the history, which the page does not load.
@@ -130,6 +131,7 @@ ERRORS = {
     "empty_contact": "A card needs at least a name, a company, a phone or an email",
     "bad_date": "A date is YYYY-MM-DD, or --MM-DD without a year",
     "bad_notifications": "A setting of the notifications is not valid",
+    "bad_settings": "A setting is not valid",
     "notification_exists": "Such a reminder is already there",
     "notifications_off": "This site sends no mail",
     "notifications_wait": "Wait a minute before the next test",
@@ -221,7 +223,12 @@ def route(method, parts, event, owner):
             "contacts_max": CONTACTS_MAX,
             # Settings → Notifications: whether this site sends mails at all.
             "mail": bool(os.environ.get("SENDER")) and not demo(),
+            "settings": user_settings(owner),
         })
+    if parts == ["settings"] and method == "GET":
+        return response(200, user_settings(owner))
+    if parts == ["settings"] and method == "PUT":
+        return response(200, save_settings(owner, body_json(event)))
     if parts == ["version"] and method == "GET":
         return response(200, version_info())
     if parts[:1] == ["admin"]:
@@ -696,8 +703,8 @@ def sync_failed_state(owner, service, state, status, error):
 
 
 def user_attributes(owner):
-    """The Cognito attributes of the user, such as locale and zoneinfo, which
-    the page sets in Settings → Display; none when they cannot be read."""
+    """The Cognito attributes of the user, such as locale, the language that
+    Settings → Display sets; none when they cannot be read."""
     try:
         user = cognito().admin_get_user(UserPoolId=env("USER_POOL_ID"), Username=owner)
     except Exception:
@@ -747,6 +754,50 @@ def send_sync_alert(owner, service, status, error):
         logger.exception("sync alert to %s not sent", owner)
         return False
     return True
+
+
+# Settings of the account -----------------------------------------------------------
+# What goes with the account and not with a browser (sk = SETTINGS). The time
+# zone, in which the page shows times and the reminders come at 9:00: chosen
+# in Settings → Display, or, with timezone_auto, the one of the browser the
+# user signs in with, which the page writes when it changes.
+
+SETTINGS_DEFAULTS = {"timezone_auto": True, "timezone": ""}
+TIMEZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
+
+
+def user_settings(owner):
+    item = table().get_item(Key={"pk": user_pk(owner), "sk": "SETTINGS"}).get("Item") or {}
+    return {key: plain(item[key]) if key in item else value for key, value in SETTINGS_DEFAULTS.items()}
+
+
+def known_zone(zone):
+    if not isinstance(zone, str) or len(zone) > 64 or not TIMEZONE_RE.fullmatch(zone):
+        return False
+    import zoneinfo
+
+    try:
+        zoneinfo.ZoneInfo(zone)
+        return True
+    except Exception:
+        # A function without the time zone data takes the name as it is.
+        return not zoneinfo.available_timezones()
+
+
+def save_settings(owner, payload):
+    if not isinstance(payload, dict):
+        raise ApiError(400, "bad_json_object")
+    found = user_settings(owner)
+    if "timezone_auto" in payload:
+        if not isinstance(payload["timezone_auto"], bool):
+            raise ApiError(400, "bad_settings", "timezone_auto")
+        found["timezone_auto"] = payload["timezone_auto"]
+    if "timezone" in payload:
+        if not known_zone(payload["timezone"]):
+            raise ApiError(400, "bad_settings", "timezone")
+        found["timezone"] = payload["timezone"]
+    table().put_item(Item={**found, "pk": user_pk(owner), "sk": "SETTINGS", "at": now_iso()})
+    return found
 
 
 # App passwords ---------------------------------------------------------------------

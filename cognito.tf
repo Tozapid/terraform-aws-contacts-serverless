@@ -64,12 +64,10 @@ resource "aws_cognito_user_pool_client" "web" {
     refresh_token = "days"
   }
 
-  read_attributes = ["email", "email_verified", "locale", "zoneinfo"]
+  read_attributes = ["email", "email_verified", "locale"]
   # The email names the user in the API, so users cannot change it. An empty
-  # list would let the client write every standard attribute, hence the
-  # language (locale) and the time zone of the reminders (zoneinfo), which
-  # Settings → Display sets.
-  write_attributes = ["locale", "zoneinfo"]
+  # list would let the client write every standard attribute, hence locale.
+  write_attributes = ["locale"]
 }
 
 # With admin_password the first user gets it as a permanent password and no
@@ -86,10 +84,10 @@ resource "aws_cognito_user" "admin" {
     email_verified = "true"
   }
 
-  # The user may set their own password, language and time zone; apply must
-  # not take them back (the demo reset does that on its own).
+  # The user may set their own password and language; apply must not take
+  # them back (the demo reset does that on its own).
   lifecycle {
-    ignore_changes = [password, temporary_password, attributes["locale"], attributes["zoneinfo"]]
+    ignore_changes = [password, temporary_password, attributes["locale"]]
   }
 }
 
