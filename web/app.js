@@ -3613,18 +3613,19 @@
   }
 
   // Notifications by mail. Each reminder is a rule on a line of its own that
-  // can be turned off or deleted: which contacts (the active ones or only the
+  // can be changed, turned off or deleted: which contacts (all or only the
   // starred, the hidden ones too if asked), which groups (any, only some, or
-  // all but some), which events of the calendar and how many days before.
-  // One more is put together on the last line. The mails about a failing
-  // sync are a switch of their own. Every change is saved at once. The
-  // reminder comes at 9:00 in the time zone of Settings → Display.
+  // all but some), which dates (with the ones kept out of the calendars if
+  // asked) and how many days before. A form under the list adds a rule, or
+  // changes the one picked. The mails about a failing sync are a switch of
+  // their own. Every change is saved at once. The reminder comes at 9:00 in
+  // the time zone of Settings → Display.
   const NOTIFY_SCOPES = ["active", "starred"];
   const NOTIFY_GROUP_MODES = ["any", "only", "except"];
-  const NOTIFY_KINDS = ["any", "birthdays", "anniversaries", "dates", "hidden"];
+  const NOTIFY_KINDS = ["any", "birthdays", "anniversaries", "dates"];
   // When: the day itself, a day, three or seven days before, or another
   // number of days.
-  const NOTIFY_WHEN = ["0", "1", "3", "7"];
+  const NOTIFY_WHEN = [0, 1, 3, 7];
 
   function notifyDays(days) {
     return days === 0 ? t("notify.day.0") : days === 1 ? t("notify.day.1") : t("notify.day.n", { count: days });
@@ -3639,7 +3640,7 @@
       });
       parts.push(t("notify.groups." + rule.groups_mode + ".text", { groups: names.join(", ") }));
     }
-    parts.push(t("notify.kind." + rule.kind), notifyDays(rule.days));
+    parts.push(t("notify.kind." + rule.kind) + (rule.hidden_dates ? ", " + t("notify.hiddenDates") : ""), notifyDays(rule.days));
     return parts.join(" · ");
   }
 
@@ -3652,22 +3653,25 @@
       part.replaceChildren(el("p", { class: "error" }, error.message));
       return;
     }
-    // What the line to add a rule holds, kept while the tab is redrawn.
-    const draft = { scope: "active", include_hidden: false, groups_mode: "any", groups: [], kind: "birthdays", when: "0", days: 2 };
+    const blank = () => ({ id: null, scope: "active", include_hidden: false, groups_mode: "any", groups: [], kind: "birthdays", hidden_dates: false, when: "0", days: 2 });
+    // The form: a new rule, or the one being changed (draft.id).
+    let draft = blank();
+    const plain = (rule) => ({
+      id: rule.id, scope: rule.scope, include_hidden: rule.include_hidden, groups_mode: rule.groups_mode, groups: rule.groups,
+      kind: rule.kind, hidden_dates: rule.hidden_dates, days: rule.days, enabled: rule.enabled,
+    });
     const save = async (change, done) => {
       try {
         prefs = await api("/notifications", { method: "PUT", body: change });
         toast(done || t("notify.saved"));
-        if (done === t("notify.added")) Object.assign(draft, { groups_mode: "any", groups: [] });
+        return true;
       } catch (error) {
         toast(error.message);
+        return false;
+      } finally {
+        draw();
       }
-      draw();
     };
-    const plain = (rule) => ({
-      id: rule.id, scope: rule.scope, include_hidden: rule.include_hidden, groups_mode: rule.groups_mode, groups: rule.groups,
-      kind: rule.kind, days: rule.days, enabled: rule.enabled,
-    });
     const test = async (event) => {
       const button = event.target;
       button.disabled = true;
@@ -3681,10 +3685,20 @@
     };
     const select = (value, options, onchange, label) => el("select", { class: "lang-select", "aria-label": label, onchange: (event) => onchange(event.target.value) },
       options.map(([key, text]) => el("option", { value: key, selected: key === value }, text)));
+    const check = (checked, text, onchange) => el("label", { class: "check" }, [
+      el("input", { type: "checkbox", checked, onchange: (event) => onchange(event.target.checked) }), ...[].concat(text),
+    ]);
+
+    function edit(rule) {
+      draft = { ...plain(rule), groups: [...rule.groups], when: NOTIFY_WHEN.includes(rule.days) ? String(rule.days) : "other", days: rule.days };
+      draw();
+      part.querySelector(".notify-form")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
 
     function ruleRow(rule) {
       const text = notifyRuleText(rule);
-      return el("li", { class: rule.enabled ? "notify-rule" : "notify-rule off" }, [
+      const classes = ["notify-rule", rule.enabled ? "" : "off", draft.id === rule.id ? "editing" : ""].filter(Boolean).join(" ");
+      return el("li", { class: classes }, [
         el("label", { class: "check" }, [
           el("input", {
             type: "checkbox",
@@ -3695,49 +3709,27 @@
           }),
           el("span", {}, text),
         ]),
+        el("button", { type: "button", class: "ghost small-button", onclick: () => edit(rule) }, t("notify.edit")),
         el("button", {
           type: "button",
           class: "icon-button remove",
           title: t("notify.delete"),
           "aria-label": t("notify.delete") + ": " + text,
-          onclick: () => save({ rules: prefs.rules.filter((other) => other.id !== rule.id).map(plain) }, t("notify.deleted")),
+          onclick: () => {
+            if (draft.id === rule.id) draft = blank();
+            save({ rules: prefs.rules.filter((other) => other.id !== rule.id).map(plain) }, t("notify.deleted"));
+          },
         }, "✕"),
       ]);
     }
 
-    // The groups of "only" and "except": a list with checkboxes that opens
-    // under its button, so that the line stays one line.
-    function groupPicker() {
-      const summary = draft.groups.length
-        ? draft.groups.map((id) => (state.groups.find((group) => group.id === id) || {}).name).filter(Boolean).join(", ")
-        : t("notify.groups.pick");
-      return el("details", { class: "notify-groups" }, [
-        el("summary", { class: "lang-select" }, summary),
-        el("div", { class: "notify-groups-list" }, state.groups.length ? state.groups.map((group) => el("label", { class: "check" }, [
-          el("input", {
-            type: "checkbox",
-            checked: draft.groups.includes(group.id),
-            onchange: (event) => {
-              draft.groups = event.target.checked ? [...draft.groups, group.id] : draft.groups.filter((id) => id !== group.id);
-              const open = event.target.closest("details");
-              open.querySelector("summary").textContent = draft.groups.length
-                ? draft.groups.map((id) => (state.groups.find((one) => one.id === id) || {}).name).join(", ")
-                : t("notify.groups.pick");
-            },
-          }),
-          group.name,
-          group.hidden ? el("span", { class: "muted small" }, " · " + t("groups.hiddenBadge")) : null,
-        ])) : el("p", { class: "muted small" }, t("notify.groups.none"))),
-      ]);
-    }
-
-    function addRow() {
+    function form() {
       const days = el("input", {
-        type: "number", min: "2", max: "365", value: String(draft.days), class: "notify-days",
+        type: "number", min: "0", max: "365", value: String(draft.days), class: "notify-days",
         "aria-label": t("notify.daysBefore"),
         oninput: (event) => { draft.days = Number(event.target.value); },
       });
-      const add = () => {
+      const submit = async () => {
         const count = draft.when === "other" ? Math.round(draft.days) : Number(draft.when);
         if (!Number.isFinite(count) || count < 0 || count > 365) {
           toast(t("notify.badDays"));
@@ -3747,32 +3739,60 @@
           toast(t("notify.groups.pickFirst"));
           return;
         }
-        save({
-          rules: [...prefs.rules.map(plain), {
-            scope: draft.scope, include_hidden: draft.include_hidden,
-            groups_mode: draft.groups_mode, groups: draft.groups_mode === "any" ? [] : draft.groups,
-            kind: draft.kind, days: count, enabled: true,
-          }],
-        }, t("notify.added"));
+        const rule = {
+          id: draft.id, scope: draft.scope, include_hidden: draft.include_hidden,
+          groups_mode: draft.groups_mode, groups: draft.groups_mode === "any" ? [] : draft.groups,
+          kind: draft.kind, hidden_dates: draft.hidden_dates, days: count, enabled: true,
+        };
+        const editing = draft.id && prefs.rules.some((one) => one.id === draft.id);
+        const rules = editing
+          ? prefs.rules.map((one) => (one.id === draft.id ? { ...rule, enabled: one.enabled } : plain(one)))
+          : [...prefs.rules.map(plain), { ...rule, id: undefined }];
+        const kept = draft;
+        draft = blank();
+        if (!(await save({ rules }, t(editing ? "notify.changed" : "notify.added")))) {
+          draft = kept;
+          draw();
+        }
       };
-      return el("div", { class: "notify-add" }, [
-        select(draft.scope, NOTIFY_SCOPES.map((key) => [key, t("notify.scope." + key)]), (value) => { draft.scope = value; }, t("notify.whose")),
-        el("label", { class: "check" }, [
-          el("input", { type: "checkbox", checked: draft.include_hidden, onchange: (event) => { draft.include_hidden = event.target.checked; } }),
-          t("notify.includeHidden"),
+      const row = (label, controls) => [el("span", { class: "notify-label" }, label), el("div", { class: "notify-controls" }, controls)];
+      return el("section", { class: "notify-form" }, [
+        el("h4", {}, t(draft.id ? "notify.formEdit" : "notify.formNew")),
+        el("div", { class: "notify-grid" }, [
+          ...row(t("notify.whose"), [
+            select(draft.scope, NOTIFY_SCOPES.map((key) => [key, t("notify.scope." + key)]), (value) => { draft.scope = value; }, t("notify.whose")),
+            check(draft.include_hidden, t("notify.includeHidden"), (value) => { draft.include_hidden = value; }),
+          ]),
+          ...row(t("notify.whichGroups"), [
+            select(draft.groups_mode, NOTIFY_GROUP_MODES.map((key) => [key, t("notify.groups." + key)]), (value) => {
+              draft.groups_mode = value;
+              draw();
+            }, t("notify.whichGroups")),
+            draft.groups_mode === "any" ? null : state.groups.length
+              ? el("div", { class: "notify-group-list" }, state.groups.map((group) => check(draft.groups.includes(group.id), [
+                group.name,
+                group.hidden ? el("span", { class: "muted small" }, " · " + t("groups.hiddenBadge")) : null,
+              ], (value) => {
+                draft.groups = value ? [...draft.groups, group.id] : draft.groups.filter((id) => id !== group.id);
+              })))
+              : el("span", { class: "muted small" }, t("notify.groups.none")),
+          ]),
+          ...row(t("notify.what"), [
+            select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
+            check(draft.hidden_dates, t("notify.includeHiddenDates"), (value) => { draft.hidden_dates = value; }),
+          ]),
+          ...row(t("notify.when"), [
+            select(draft.when, [...NOTIFY_WHEN.map((count) => [String(count), notifyDays(count)]), ["other", t("notify.day.other")]], (value) => {
+              draft.when = value;
+              draw();
+            }, t("notify.when")),
+            draft.when === "other" ? el("span", { class: "notify-days-wrap" }, [days, t("notify.daysBefore")]) : null,
+          ]),
         ]),
-        select(draft.groups_mode, NOTIFY_GROUP_MODES.map((key) => [key, t("notify.groups." + key)]), (value) => {
-          draft.groups_mode = value;
-          draw();
-        }, t("notify.whichGroups")),
-        draft.groups_mode !== "any" ? groupPicker() : null,
-        select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
-        select(draft.when, [...NOTIFY_WHEN.map((days) => [days, notifyDays(Number(days))]), ["other", t("notify.day.other")]], (value) => {
-          draft.when = value;
-          draw();
-        }, t("notify.when")),
-        draft.when === "other" ? el("span", { class: "notify-days-wrap" }, [days, t("notify.daysBefore")]) : null,
-        el("button", { type: "button", class: "primary", onclick: add }, t("notify.add")),
+        el("div", { class: "actions start" }, [
+          el("button", { type: "button", class: "primary", onclick: submit }, t(draft.id ? "notify.saveChanges" : "notify.add")),
+          draft.id ? el("button", { type: "button", onclick: () => { draft = blank(); draw(); } }, t("notify.cancel")) : null,
+        ]),
       ]);
     }
 
@@ -3782,7 +3802,7 @@
         el("p", { class: "muted small" }, t("notify.hint", { email: state.me.email })),
         el("h3", { class: "sync-title notify-title" }, t("notify.reminders")),
         prefs.rules.length ? el("ul", { class: "notify-rules" }, prefs.rules.map(ruleRow)) : el("p", { class: "muted small" }, t("notify.none")),
-        addRow(),
+        form(),
         el("p", { class: "muted small" }, t("notify.time", { zone: timeZone.replace(/_/g, " ") })),
         el("h3", { class: "sync-title" }, t("notify.system")),
         el("label", { class: "check" }, [

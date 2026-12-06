@@ -90,12 +90,12 @@ The state of the sync counts the failures (`failures`, `alerted`); a sync that w
 
 Settings → Notifications chooses what a user hears about by mail, from the same `sender_address`:
 
-- reminders, each a rule on a line of its own that can be turned off or deleted:
+- reminders, each a rule on a line of its own that can be changed, turned off or deleted; a form under the list adds one or changes the one picked:
   - which contacts: all (but the hidden) or only the starred, and with "including hidden" the hidden ones too (marked hidden, or in a hidden group);
   - which groups: any, only the members of some groups, or all but the members of some groups. A hidden group chosen in "only from groups" counts as chosen on purpose; a group deleted since is left out;
-  - which dates of the calendar of the page: any, birthdays, anniversaries, other dates, or the hidden ones (kept out of the calendars of Google and Apple: a hidden birthday, a date marked hidden); and when: on the day, a day, three or seven days before, or any number of days up to 365.
+  - which dates of the calendar of the page: any, birthdays, anniversaries or other dates, and with "including hidden dates" the ones kept out of the calendars of Google and Apple too (a hidden birthday, a date marked hidden); and when: on the day, a day, three or seven days before, or any number of days up to 365.
 
-  At 9:00 in the user's time zone (Settings → Display: chosen, or automatic, the browser's; kept in the table, `sk = SETTINGS`), one mail a day with every event that a rule makes due, each once; none on a day without events. A date kept out of the calendars of Google and Apple is reminded of too, as the calendar of the page shows it;
+  At 9:00 in the user's time zone (Settings → Display: chosen, or automatic, the browser's; kept in the table, `sk = SETTINGS`), one mail a day with every event that a rule makes due, each once; none on a day without events;
 - system notifications: the sync alerts above, on unless turned off.
 
 `notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.

@@ -48,7 +48,7 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual((data["rules"], data["sync_errors"], data["mail"]), ([], True, True))
         self.assertNotIn("hour", data)
         for bad in ({"rules": [rule(scope="all")]}, {"rules": [rule(groups_mode="only")]}, {"rules": [rule(groups=["0" * 16])]},
-                    {"rules": [rule(groups_mode="except", groups=["0" * 16])]}, {"rules": [rule(include_hidden="yes")]}, {"rules": [rule(kind="weddings")]}, {"rules": [rule(days=-1)]},
+                    {"rules": [rule(groups_mode="except", groups=["0" * 16])]}, {"rules": [rule(include_hidden="yes")]}, {"rules": [rule(hidden_dates=1)]}, {"rules": [rule(kind="hidden")]}, {"rules": [rule(kind="weddings")]}, {"rules": [rule(days=-1)]},
                     {"rules": [rule(days=366)]}, {"rules": [rule(days=True)]}, {"rules": [rule(enabled="yes")]},
                     {"rules": "x"}, {"sync_errors": "no"}):
             status, data = self.call("PUT", "/api/notifications", bad)
@@ -72,7 +72,7 @@ class NotificationsTest(unittest.TestCase):
         self.create(birthday="1990-12-07")
         self.create(first="Иван", birthday="--12-09", starred=True)
         self.create(first="Олег", dates=[{"label": "anniversary", "value": "2016-12-07"}, {"label": "Знакомство", "value": "--12-07", "hidden": True}])
-        self.save(rules=[rule(days=1), rule(kind="anniversaries", days=1), rule(kind="dates", days=1), rule(scope="starred", days=3)])
+        self.save(rules=[rule(days=1), rule(kind="anniversaries", days=1), rule(kind="dates", days=1, hidden_dates=True), rule(scope="starred", days=3)])
         self.attributes[OWNER] = {"locale": "ru"}
         self.assertEqual(self.call("PUT", "/api/settings", {"timezone_auto": False, "timezone": "Europe/Moscow"})[0], 200)
         # 9:00 in Moscow is 6:00 UTC on 6 December.
@@ -168,13 +168,16 @@ class NotificationsTest(unittest.TestCase):
         self.create(first="Годовщина", dates=[{"label": "anniversary", "value": "2010-12-06"}])
         self.create(first="Скрытая-дата", dates=[{"label": "Знакомство", "value": "--12-06", "hidden": True}])
 
-        def kinds(kind):
-            return [event[2].split()[0] for event in notifications.upcoming(OWNER, [rule(kind=kind)], date(2026, 12, 6))]
+        def kinds(kind, **extra):
+            return [event[2].split()[0] for event in notifications.upcoming(OWNER, [rule(kind=kind, **extra)], date(2026, 12, 6))]
 
-        self.assertEqual(kinds("any"), ["Годовщина", "День", "Скрытая-дата", "Скрытый-день"])
-        self.assertEqual(kinds("hidden"), ["Скрытая-дата", "Скрытый-день"])
-        self.assertEqual(kinds("birthdays"), ["День", "Скрытый-день"])
-        self.assertEqual(kinds("dates"), ["Скрытая-дата"])
+        self.assertEqual(kinds("any"), ["Годовщина", "День"])
+        self.assertEqual(kinds("birthdays"), ["День"])
+        self.assertEqual(kinds("dates"), [])
+        # The dates kept out of the calendars, when asked for.
+        self.assertEqual(kinds("any", hidden_dates=True), ["Годовщина", "День", "Скрытая-дата", "Скрытый-день"])
+        self.assertEqual(kinds("birthdays", hidden_dates=True), ["День", "Скрытый-день"])
+        self.assertEqual(kinds("dates", hidden_dates=True), ["Скрытая-дата"])
 
     def test_29_february(self):
         self.create(birthday="2000-02-29")

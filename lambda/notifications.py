@@ -19,10 +19,11 @@ partition:
                                    since is left out;
                    kind            birthdays, anniversaries (the dates
                                    labelled "anniversary"), dates (every
-                                   other date of the cards), any (all of
-                                   them) or hidden (the dates kept out of
-                                   the calendars of Google and Apple: a
-                                   hidden birthday, a date marked hidden);
+                                   other date of the cards) or any (all of
+                                   them);
+                   hidden_dates    the dates kept out of the calendars of
+                                   Google and Apple too (a hidden birthday,
+                                   a date marked hidden);
                    days            how many days before; 0 is the day itself;
   sync_errors      the mail about a sync with Google or iCloud that fails
                    (contacts.send_sync_alert); on unless turned off;
@@ -34,9 +35,7 @@ so that the function that EventBridge wakes every hour reads that list
 instead of the whole table. At REMINDER_HOUR (9:00) in the user's time zone,
 which Settings → Display keeps in sk = SETTINGS (UTC without one), the user
 gets one mail with every event that some rule of theirs makes
-due, each once, none on a day without events. The calendar of the page is the reference: an event kept out of the
-calendars of Google and Apple is reminded of too, and 29 February falls on
-the 28th in other years. Mails go through SES from SENDER, in the language the user picked on the
+due, each once, none on a day without events. 29 February falls on the 28th in other years. Mails go through SES from SENDER, in the language the user picked on the
 page; without SENDER (the demo) nothing is sent.
 """
 
@@ -55,7 +54,7 @@ logger.setLevel(logging.INFO)
 SCOPES = ("active", "starred")
 GROUP_MODES = ("any", "only", "except")
 GROUPS_PER_RULE = 20
-KINDS = ("birthdays", "anniversaries", "dates", "any", "hidden")
+KINDS = ("any", "birthdays", "anniversaries", "dates")
 DAYS_MAX = 365
 RULES_MAX = 30
 RULE_ID_RE = re.compile(r"^[0-9a-f]{8}$")
@@ -179,12 +178,13 @@ def clean_rules(owner, value, before):
             raise bad("rules")
         scope, kind, days = entry.get("scope"), entry.get("kind"), entry.get("days")
         enabled, include_hidden = entry.get("enabled", True), entry.get("include_hidden", False)
+        hidden_dates = entry.get("hidden_dates", False)
         mode, chosen = entry.get("groups_mode", "any"), entry.get("groups", [])
         if scope not in SCOPES or kind not in KINDS or mode not in GROUP_MODES:
             raise bad("rules")
         if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= DAYS_MAX:
             raise bad("days")
-        if not isinstance(enabled, bool) or not isinstance(include_hidden, bool):
+        if not all(isinstance(flag, bool) for flag in (enabled, include_hidden, hidden_dates)):
             raise bad("rules")
         if not isinstance(chosen, list) or len(chosen) > GROUPS_PER_RULE or any(group not in groups for group in chosen):
             raise bad("groups")
@@ -194,12 +194,12 @@ def clean_rules(owner, value, before):
         rule_id = entry.get("id")
         if rule_id is None or rule_id not in known or not RULE_ID_RE.fullmatch(str(rule_id)):
             rule_id = secrets.token_hex(4)
-        key = (scope, include_hidden, mode, tuple(chosen), kind, days)
+        key = (scope, include_hidden, mode, tuple(chosen), kind, hidden_dates, days)
         if key in seen:
             raise contacts.ApiError(409, "notification_exists")
         seen.add(key)
         rules.append({"id": rule_id, "scope": scope, "include_hidden": include_hidden, "groups_mode": mode, "groups": chosen,
-                      "kind": kind, "days": days, "enabled": enabled})
+                      "kind": kind, "hidden_dates": hidden_dates, "days": days, "enabled": enabled})
     return rules
 
 
@@ -262,8 +262,10 @@ def card_events(item):
     return found
 
 
-def kind_matches(rule_kind, kind, hidden):
-    return rule_kind == "any" or (rule_kind == "hidden" and hidden) or rule_kind == kind
+def date_matches(rule, kind, hidden):
+    if hidden and not rule.get("hidden_dates"):
+        return False
+    return rule["kind"] in ("any", kind)
 
 
 def falls_on(month, day, when):
@@ -326,7 +328,7 @@ def upcoming(owner, rules, today):
                 continue
             when = today + timedelta(days=rule["days"])
             for kind, label, month, day, year, hidden in events:
-                if kind_matches(rule["kind"], kind, hidden) and falls_on(month, day, when):
+                if date_matches(rule, kind, hidden) and falls_on(month, day, when):
                     # Two rules may name one event: it is told once.
                     found[(item.get("id"), kind, label, month, day, rule["days"])] = (rule["days"], when, name, kind, label, year)
     return sorted(found.values(), key=lambda event: (event[0], event[2].casefold(), event[4]))
