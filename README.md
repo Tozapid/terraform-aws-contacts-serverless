@@ -67,6 +67,7 @@ flowchart LR
 | CardDAV | `lambda/carddav.py` on an HTTP API of its own (`dav_domain_name`): CloudFront does not pass `PROPFIND` and `REPORT` |
 | Google | `lambda/google_sync.py`, EventBridge every `google_sync_minutes` |
 | iCloud | `lambda/icloud_sync.py`, a CardDAV client of iCloud, EventBridge every `icloud_sync_minutes` |
+| Notifications | `lambda/notifications.py`, EventBridge every hour, mails through SES (production with `sender_address`) |
 | Full export | `lambda/backup.py`, a function the API starts in the background; the archive goes to `exports/` of the photos bucket for a day |
 | Demo reset | `lambda/reset.py`, a one-off EventBridge Scheduler schedule that the first change makes |
 
@@ -83,7 +84,16 @@ In production a sync with Google or iCloud that fails tells its user by mail thr
 - at once when the sign-in is lost (Google revoked the token, the app-specific password of Apple was revoked): no later sync mends it;
 - after `sync_alert_failures` (3) failures in a row for any other error, about 15 minutes, so that a blip of the service passes without a mail.
 
-The state of the sync counts the failures (`failures`, `alerted`); a sync that works, or connecting again, resets them. The mail is in the language the user picked on the page (the Cognito attribute `locale`), else in English. A mail that SES refuses is logged and tried again at the next failure.
+The state of the sync counts the failures (`failures`, `alerted`); a sync that works, or connecting again, resets them. The mail is in the language the user picked on the page (the Cognito attribute `locale`), else in English. A mail that SES refuses is logged and tried again at the next failure. A user can turn these mails off in Settings → Notifications.
+
+### Notifications
+
+Settings → Notifications chooses what a user hears about by mail, from the same `sender_address`:
+
+- reminders of the events of the calendar of the page: birthdays, anniversaries and other dates of the cards, each kind on its own, optionally of the starred contacts only; on the day, a day, three days or a week before (any of them); at the hour chosen in the time zone of the browser. One mail a day with every event due, none on a day without events. A date kept out of the calendars of Google and Apple, or of a hidden card, is reminded of too, as the calendar of the page shows it;
+- system notifications: the sync alerts above (on unless turned off) and, for administrators, a new release of `releases_repository` (once per release).
+
+`notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users who asked for something on a schedule (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails the events of the days chosen now, to check that the mails arrive.
 
 The module makes `domain_name` an SES identity (`ses.tf`, unless `ses_identity = false`): Easy DKIM (three CNAMEs), a MAIL FROM domain `mail.<domain_name>` (MX and SPF) and DMARC, in the Route 53 zone. SES verifies the domain a few minutes after the apply. While the SES account of the region is in the sandbox, mails reach only the addresses verified in SES. The demo creates no SES identity and sends no mail: `demo = true` or an empty `sender_address` turns it off.
 
@@ -123,7 +133,7 @@ module "contacts" {
 | `dav_domain_name` | `""` | The CardDAV server (an API Gateway domain in the same zone); empty: none |
 | `google_client_id`, `google_sync_minutes` | `""`, `5` | The sync with Google Contacts; its client secret goes into SSM by hand |
 | `icloud_enabled`, `icloud_sync_minutes` | `false`, `5` | The sync with iCloud Contacts |
-| `sender_address`, `sync_alert_failures` | `""`, `3` | From address of the mails about a failing sync, on `domain_name`; empty: no mails |
+| `sender_address`, `sync_alert_failures` | `""`, `3` | From address of the mails about a failing sync and of the notifications, on `domain_name`; empty: no mails |
 | `ses_identity` | `true` | The module makes `domain_name` the SES identity (`ses.tf`); `false` when the caller manages it |
 | `demo` | `false` | Public demo: the sign-in published and filled in, the sync shown and not run, no password change or two-factor authentication, read-only administration, no mails |
 | `reset_delay_hours` | `0` | Hours after the first change that the demo is reset (`6` there); `0`: no reset |
@@ -215,7 +225,8 @@ The tests use no network: DynamoDB, S3, Cognito, SSM, SES and the People API are
 | `carddav.tf`, `lambda/carddav.py` | The CardDAV server (production only) |
 | `google.tf`, `lambda/google_sync.py` | The sync with Google Contacts (with `google_client_id`) |
 | `icloud.tf`, `lambda/icloud_sync.py` | The sync with iCloud Contacts (with `icloud_enabled`) |
-| `ses.tf` | The SES identity of `domain_name` for the sync alerts (production with `sender_address`) |
+| `ses.tf` | The SES identity of `domain_name` for the sync alerts and the notifications (production with `sender_address`) |
+| `notifications.tf`, `lambda/notifications.py` | Settings → Notifications and the hourly function that mails the reminders (production with `sender_address`) |
 | `apigateway.tf`, `cognito.tf` | The API and the users |
 | `dynamodb.tf`, `s3.tf` | The table, the page and photo buckets |
 | `cloudfront.tf`, `cloudfront/`, `dns.tf`, `frontend.tf`, `web/` | The distribution, the domains, the page, its fields (`fields.js`) and translations (`i18n.js`) |

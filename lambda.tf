@@ -34,6 +34,10 @@ data "archive_file" "api" {
     content  = file("${path.module}/lambda/backup.py")
     filename = "backup.py"
   }
+  source {
+    content  = file("${path.module}/lambda/notifications.py")
+    filename = "notifications.py"
+  }
   output_path      = "${path.root}/.build/${local.name}-api.zip"
   output_file_mode = "0644"
 }
@@ -85,6 +89,8 @@ resource "aws_lambda_function" "api" {
       ICLOUD_PASSWORD_PREFIX    = local.icloud ? local.icloud_password_prefix : ""
       ICLOUD_SYNC_FUNCTION      = local.icloud ? local.icloud_function : ""
       BACKUP_FUNCTION           = local.backup_function
+      # Settings → Notifications: the test mail, and whether mails go at all.
+      SENDER = local.alerts ? var.sender_address : ""
       # The demo shows the sync with Google, iCloud and devices without
       # running it, and keeps the accounts as they are.
       DEMO = tostring(var.demo)

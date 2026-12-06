@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.0
+
+### Added
+
+- Settings → Notifications: reminders by mail of the birthdays, anniversaries and other dates of the calendar, each kind on its own and optionally of the starred contacts only, on the day, a day, three days or a week before, at the hour chosen in the time zone of the browser: one mail a day with every event due. A function that EventBridge wakes every hour (`notifications.tf`, `lambda/notifications.py`) sends them through SES from `sender_address`; the demo sends nothing.
+- System notifications in the same tab: the mails about a failing sync with Google or iCloud can be turned off, and an administrator can ask for a mail when a new release of `releases_repository` is out. "Send a test mail" checks that the mails arrive.
+
 ## v0.8.3
 
 ### Added

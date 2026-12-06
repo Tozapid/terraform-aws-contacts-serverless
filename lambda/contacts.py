@@ -16,6 +16,7 @@ sk = REV#<id>#<time>#<rand>  every create, save, delete, restore and import:
                    changed;
 sk = DELETED#<id>  a deleted card: its name and when, so that it can be found
                    and restored with its history.
+sk = NOTIFY        the choice of Settings → Notifications (notifications.py).
 
 The page has every card of the user and searches them itself; the server
 searches the history, which the page does not load.
@@ -128,6 +129,10 @@ ERRORS = {
     "bad_field": "A field of the card is not valid",
     "empty_contact": "A card needs at least a name, a company, a phone or an email",
     "bad_date": "A date is YYYY-MM-DD, or --MM-DD without a year",
+    "bad_notifications": "A setting of the notifications is not valid",
+    "notifications_off": "This site sends no mail",
+    "notifications_wait": "Wait a minute before the next test",
+    "notifications_failed": "The mail was not sent",
     "bad_photo": "The photo must be JPEG, PNG, GIF or WebP and not larger than the limit",
     "changed": "The card has changed. Reload it and try again.",
     "deleted": "The card has been deleted",
@@ -213,6 +218,8 @@ def route(method, parts, event, owner):
             "dav_url": os.environ.get("DAV_URL", "") or ("https://dav.example.com" if demo() else ""),
             "demo": demo(),
             "contacts_max": CONTACTS_MAX,
+            # Settings → Notifications: whether this site sends mails at all.
+            "mail": bool(os.environ.get("SENDER")) and not demo(),
         })
     if parts == ["version"] and method == "GET":
         return response(200, version_info())
@@ -284,6 +291,15 @@ def route(method, parts, event, owner):
             return response(202, {"started": True})
         if parts == ["icloud"] and method == "DELETE":
             return response(200, icloud_sync.disconnect(owner))
+    if parts[:1] == ["notifications"]:
+        import notifications
+
+        if parts == ["notifications"] and method == "GET":
+            return response(200, notifications.public_state(owner, is_admin(event)))
+        if parts == ["notifications"] and method == "PUT":
+            return response(200, notifications.save(owner, body_json(event), is_admin(event)))
+        if parts == ["notifications", "test"] and method == "POST":
+            return response(200, notifications.test(owner))
     if parts == ["sync-log"] and method == "GET":
         return response(200, sync_log(owner, params.get("cursor")))
     if parts == ["app-passwords"] and method == "GET":
@@ -623,7 +639,8 @@ def sync_log(owner, cursor=None):
 # past stays quiet. The state of the sync (sk = GOOGLE or ICLOUD) counts the
 # failures and keeps "alerted"; a sync that works resets both. The mail is in
 # the language the user picked on the page (the Cognito attribute "locale"),
-# else in English.
+# else in English. The user may turn the mails off in Settings →
+# Notifications (lambda/notifications.py).
 
 SERVICE_NAMES = {"google": "Google", "icloud": "iCloud"}
 ALERT_TEXT = {
@@ -693,6 +710,12 @@ def user_language(owner):
 def send_sync_alert(owner, service, status, error):
     sender = os.environ.get("SENDER", "")
     if not sender:
+        return False
+    # Turned off in Settings → Notifications. Not "alerted": the mail comes
+    # at the next failure after it is turned on again.
+    import notifications
+
+    if not notifications.sync_errors_on(owner):
         return False
     words = ALERT_TEXT[user_language(owner)]
     name = SERVICE_NAMES.get(service, service)
@@ -1896,6 +1919,7 @@ def delete_user(email):
 
         if icloud_sync.state_item(email):
             icloud_sync.disconnect(email)
+    table().delete_item(Key={"pk": "NOTIFY", "sk": email})
     try:
         cognito().admin_delete_user(UserPoolId=env("USER_POOL_ID"), Username=email)
     except Exception as exc:

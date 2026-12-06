@@ -3440,7 +3440,7 @@
     // Visitors of the demo share one account: none may change its password or
     // lock it behind their own authenticator app.
     const sections = config.demo ? [] : [["password", t("password.title")], ["mfa", t("mfa.title")]];
-    sections.push(["language", t("language.title")], ["display", t("display.title")], ["sync", t("sync.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
+    sections.push(["language", t("language.title")], ["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
     sections.push(["version", t("version.title")]);
     let current = sections.some(([key]) => key === section) ? section : sections[0][0];
@@ -3479,6 +3479,7 @@
       else if (current === "mfa") showMfa(body);
       else if (current === "display") showDisplay(body);
       else if (current === "sync") showSync(body);
+      else if (current === "notifications") showNotifications(body);
       else if (current === "trash") showTrash(body);
       else if (current === "export") showExport(body);
       else if (current === "users") showUsers(body);
@@ -3532,6 +3533,89 @@
       ]),
       el("p", { class: "muted small" }, t("display.hint")),
     ]);
+  }
+
+  // Notifications by mail: the events of the calendar to be reminded of, when,
+  // and the mails about the site itself (a failing sync, a new release for
+  // administrators). Every change is saved at once, with the time zone of this
+  // browser, in which the reminder comes at the hour chosen.
+  async function showNotifications(part) {
+    part.replaceChildren(el("p", { class: "muted" }, t("loading")));
+    let prefs;
+    try {
+      prefs = await api("/notifications");
+    } catch (error) {
+      part.replaceChildren(el("p", { class: "error" }, error.message));
+      return;
+    }
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    const save = async (change) => {
+      try {
+        prefs = await api("/notifications", { method: "PUT", body: { ...change, timezone: zone } });
+        toast(t("notify.saved"));
+      } catch (error) {
+        toast(error.message);
+      }
+      draw();
+    };
+    const box = (key, text, hint) => el("label", { class: "check" }, [
+      el("input", { type: "checkbox", checked: Boolean(prefs[key]), onchange: (event) => save({ [key]: event.target.checked }) }),
+      hint ? el("span", {}, [text, el("span", { class: "muted small block" }, hint)]) : text,
+    ]);
+    const test = async (event) => {
+      const button = event.target;
+      button.disabled = true;
+      try {
+        await api("/notifications/test", { method: "POST" });
+        toast(t("notify.testSent", { email: state.me.email }));
+      } catch (error) {
+        toast(error.message);
+      }
+      button.disabled = false;
+    };
+    function draw() {
+      const events = ["birthdays", "anniversaries", "dates"].some((key) => prefs[key]);
+      const days = prefs.days || [0];
+      fill(part, [
+        state.me.demo ? el("p", { class: "demo-note" }, t("notify.demo")) : !prefs.mail ? el("p", { class: "demo-note" }, t("notify.off")) : null,
+        el("p", { class: "muted small" }, t("notify.hint", { email: state.me.email })),
+        el("fieldset", { class: "group" }, [
+          el("legend", {}, t("notify.events")),
+          box("birthdays", t("notify.birthdays")),
+          box("anniversaries", t("notify.anniversaries")),
+          box("dates", t("notify.dates")),
+          box("starred_only", t("notify.starredOnly")),
+        ]),
+        el("fieldset", { class: "group", disabled: !events }, [
+          el("legend", {}, t("notify.when")),
+          ...[0, 1, 3, 7].map((day) => el("label", { class: "check" }, [
+            el("input", {
+              type: "checkbox",
+              checked: days.includes(day),
+              // At least one day stays chosen.
+              disabled: days.length === 1 && days.includes(day),
+              onchange: (event) => save({ days: event.target.checked ? [...days, day] : days.filter((other) => other !== day) }),
+            }),
+            t("notify.day." + day),
+          ])),
+          el("label", { class: "notify-hour" }, [
+            t("notify.hour") + " ",
+            el("select", { class: "lang-select", onchange: (event) => save({ hour: Number(event.target.value) }) },
+              Array.from({ length: 24 }, (_, hour) => el("option", { value: String(hour), selected: hour === prefs.hour }, String(hour).padStart(2, "0") + ":00"))),
+          ]),
+          el("p", { class: "muted small" }, t("notify.zone", { zone: prefs.timezone === zone ? zone : `${prefs.timezone} → ${zone}` })),
+        ]),
+        el("fieldset", { class: "group" }, [
+          el("legend", {}, t("notify.system")),
+          box("sync_errors", t("notify.syncErrors"), t("notify.syncErrorsHint")),
+          prefs.admin ? box("releases", t("notify.releases"), t("notify.releasesHint")) : null,
+        ]),
+        el("div", { class: "actions start" }, [
+          el("button", { type: "button", disabled: !prefs.mail, onclick: test }, t("notify.test")),
+        ]),
+      ]);
+    }
+    draw();
   }
 
   // Administrators: the accounts. A new user gets an invitation from Cognito;

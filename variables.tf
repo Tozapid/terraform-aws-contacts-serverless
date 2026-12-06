@@ -83,7 +83,7 @@ variable "icloud_sync_minutes" {
 variable "sender_address" {
   type        = string
   default     = ""
-  description = "From address of the mails that tell a user their sync with Google or iCloud fails, such as alert@contacts.example.com, on domain_name, which the stack makes an SES identity (ses.tf). Empty, or the demo: no SES identity and no mails."
+  description = "From address of the mails that tell a user their sync with Google or iCloud fails, and of the reminders and notifications of Settings → Notifications, such as alert@contacts.example.com, on domain_name, which the stack makes an SES identity (ses.tf). Empty, or the demo: no SES identity and no mails."
 
   validation {
     condition     = var.sender_address == "" || can(regex("^[^@\\s]+@[^@\\s]+$", var.sender_address))

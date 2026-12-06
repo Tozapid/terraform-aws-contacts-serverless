@@ -692,6 +692,10 @@ dialog.modal { width: min(560px, calc(100% - 24px)); padding: 0; }
 .settings-body p { margin: 0; }
 fieldset.group { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 10px 12px; display: grid; gap: 8px; }
 fieldset.group legend { padding: 0 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
+fieldset.group:disabled { opacity: .55; }
+.notify-hour { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.notify-hour select { min-width: 0 !important; }
+.small.block { display: block; }
 .pair { display: grid; gap: 10px; }
 .qr { width: auto; height: auto; justify-self: start; image-rendering: pixelated; }
 .secret { font-size: 13px; letter-spacing: 0.05em; overflow-wrap: anywhere; }

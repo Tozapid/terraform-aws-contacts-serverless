@@ -122,8 +122,11 @@ data "aws_iam_policy_document" "lambda" {
     resources = ["arn:aws:lambda:${local.region}:${local.account_id}:function:${local.icloud_function}"]
   }
 
-  # The sync functions tell a user by mail that their sync fails. In the SES
-  # sandbox the recipient has to be a verified identity too. Not in the demo.
+  # The sync functions tell a user by mail that their sync fails, the
+  # notifications function reminds of the events of the calendar and of new
+  # releases, and the API sends the test mail of Settings → Notifications. In
+  # the SES sandbox the recipient has to be a verified identity too. Not in
+  # the demo.
   dynamic "statement" {
     for_each = local.alerts ? [var.sender_address] : []
 
