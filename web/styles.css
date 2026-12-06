@@ -815,11 +815,14 @@ svg.graph.panning { cursor: grabbing; }
 .notify-rule .small-button { padding: 4px 10px; font-size: 13px; }
 .notify-form { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .notify-form h4 { margin: 0; font-size: 15px; }
-.notify-grid { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: center; }
-.notify-label { font-size: 14px; color: var(--muted); }
+.notify-grid { display: grid; grid-template-columns: max-content 1fr; gap: 10px 16px; align-items: start; }
+/* In line with the first control of its row, also above a list of groups. */
+.notify-label { font-size: 14px; color: var(--muted); line-height: 36px; }
+.notify-controls { min-height: 36px; }
 .notify-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; }
 .settings-body .notify-controls .lang-select { min-width: 200px; width: auto; }
-.notify-group-list { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.notify-group-list { flex-basis: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px 14px; max-height: 220px; overflow: auto; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.notify-group-list .check { min-width: 0; }
 .notify-days-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .notify-days { width: 80px !important; }
 @media (max-width: 600px) {
