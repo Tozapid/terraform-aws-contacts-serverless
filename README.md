@@ -90,10 +90,10 @@ The state of the sync counts the failures (`failures`, `alerted`); a sync that w
 
 Settings → Notifications chooses what a user hears about by mail, from the same `sender_address`:
 
-- reminders of the events of the calendar of the page: birthdays, anniversaries and other dates of the cards, each kind on its own, optionally of the starred contacts only; on the day, a day, three days or a week before (any of them); at the hour chosen in the time zone of the browser. One mail a day with every event due, none on a day without events. A date kept out of the calendars of Google and Apple, or of a hidden card, is reminded of too, as the calendar of the page shows it;
-- system notifications: the sync alerts above (on unless turned off) and, for administrators, a new release of `releases_repository` (once per release).
+- reminders, each a rule on a line of its own: which contacts (all, starred or hidden), which events of the calendar of the page (birthdays, anniversaries or other dates) and when (on the day, a day before or any number of days up to 365). A rule can be turned off or deleted. At the hour chosen, in the time zone of the browser, one mail a day with every event that a rule makes due, each once; none on a day without events. A date kept out of the calendars of Google and Apple is reminded of too, as the calendar of the page shows it; a hidden contact is one marked hidden or in a hidden group;
+- system notifications: the sync alerts above, on unless turned off.
 
-`notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users who asked for something on a schedule (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails the events of the days chosen now, to check that the mails arrive.
+`notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.
 
 The module makes `domain_name` an SES identity (`ses.tf`, unless `ses_identity = false`): Easy DKIM (three CNAMEs), a MAIL FROM domain `mail.<domain_name>` (MX and SPF) and DMARC, in the Route 53 zone. SES verifies the domain a few minutes after the apply. While the SES account of the region is in the sandbox, mails reach only the addresses verified in SES. The demo creates no SES identity and sends no mail: `demo = true` or an empty `sender_address` turns it off.
 

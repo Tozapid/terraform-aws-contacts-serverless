@@ -4,35 +4,35 @@ that tells them.
 Settings → Notifications keeps a user's choice in sk = NOTIFY of their
 partition:
 
-  birthdays, anniversaries, dates  the events of the calendar of the page to
-                   remind of: the birthdays, the dates labelled "anniversary"
-                   and every other date of the cards;
-  days             how many days before an event to remind of it, a list of
-                   0 (the day itself), 1, 3 and 7;
-  starred_only     only the events of the starred cards;
+  rules            the reminders, each a line of the tab: which contacts
+                   (scope: all, starred or hidden), which events of the
+                   calendar of the page (kind: birthdays, anniversaries, the
+                   dates labelled "anniversary", or dates, every other date
+                   of the cards), how many days before (days: 0 is the day
+                   itself), and whether it is on (enabled); with an id, by
+                   which the page turns it off or deletes it;
   hour, timezone   when the reminder comes: the hour of the day in the time
                    zone of the user's browser;
   sync_errors      the mail about a sync with Google or iCloud that fails
                    (contacts.send_sync_alert); on unless turned off;
-  releases         administrators only: a mail about a new release of the
-                   site (RELEASES_REPOSITORY);
-  sent, release_sent  the local day of the last reminder and the release last
-                   told about, so that nothing is mailed twice.
+  sent             the local day of the last reminder, so that it does not
+                   come twice.
 
-A user who wants anything on a schedule is also listed under pk = NOTIFY,
-sk = <email>, so that the function that EventBridge wakes every hour reads
-that list instead of the whole table. A user whose hour it is gets one mail
-with every event of the days asked for, none on a day without events. The
+A user with a rule that is on is also listed under pk = NOTIFY, sk = <email>,
+so that the function that EventBridge wakes every hour reads that list
+instead of the whole table. A user whose hour it is gets one mail with every
+event that some rule of theirs makes due, none on a day without events. The
 calendar of the page is the reference: an event kept out of the calendars of
-Google and Apple, or of a hidden card, is reminded of too, and 29 February
-falls on the 28th in other years. Mails go through SES from SENDER, in the
-language the user picked on the page; without SENDER (the demo) nothing is
-sent.
+Google and Apple is reminded of too, and 29 February falls on the 28th in
+other years. A hidden contact is one marked hidden or in a hidden group.
+Mails go through SES from SENDER, in the language the user picked on the
+page; without SENDER (the demo) nothing is sent.
 """
 
 import logging
 import os
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 
 import contacts
@@ -41,19 +41,12 @@ import vcard
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-DAYS = (0, 1, 3, 7)
-EVENT_KINDS = ("birthdays", "anniversaries", "dates")
-DEFAULTS = {
-    "birthdays": False,
-    "anniversaries": False,
-    "dates": False,
-    "days": [0],
-    "starred_only": False,
-    "hour": 9,
-    "timezone": "UTC",
-    "sync_errors": True,
-    "releases": False,
-}
+SCOPES = ("all", "starred", "hidden")
+KINDS = ("birthdays", "anniversaries", "dates")
+DAYS_MAX = 365
+RULES_MAX = 30
+RULE_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+DEFAULTS = {"rules": [], "hour": 9, "timezone": "UTC", "sync_errors": True}
 TIMEZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+){0,2}$")
 TEST_SECONDS = 60
 
@@ -72,12 +65,8 @@ TEXT = {
         "years": "{years} years",
         "settings": "Settings → Notifications: {site}",
         "test.subject": "Test of the notifications",
-        "test.none": "This is a test: the mails of the address book reach you. Nothing is coming up in the next {days} days.",
+        "test.none": "This is a test: the mails of the address book reach you. No reminder is due now.",
         "test.intro": "This is a test: the mails of the address book reach you.",
-        "release.subject": "A new version of the address book: {version}",
-        "release.text": "Version {version} is out; this site runs {current}.",
-        "release.link": "Release notes: {url}",
-        "release.settings": "Settings → Version: {site}",
     },
     "ru": {
         "subject.one": "Напоминание: {first}",
@@ -93,12 +82,8 @@ TEXT = {
         "years": "{years} лет",
         "settings": "Настройки → Оповещения: {site}",
         "test.subject": "Проверка оповещений",
-        "test.none": "Это проверка: письма адресной книги до вас доходят. В ближайшие {days} дн. событий нет.",
+        "test.none": "Это проверка: письма адресной книги до вас доходят. Сейчас напоминать не о чем.",
         "test.intro": "Это проверка: письма адресной книги до вас доходят.",
-        "release.subject": "Новая версия адресной книги: {version}",
-        "release.text": "Вышла версия {version}; на этом сайте {current}.",
-        "release.link": "Что нового: {url}",
-        "release.settings": "Настройки → Версия: {site}",
     },
     "fr": {
         "subject.one": "Rappel : {first}",
@@ -114,12 +99,8 @@ TEXT = {
         "years": "{years} ans",
         "settings": "Réglages → Notifications : {site}",
         "test.subject": "Test des notifications",
-        "test.none": "Ceci est un test : les mails du carnet d’adresses vous parviennent. Rien de prévu dans les {days} prochains jours.",
+        "test.none": "Ceci est un test : les mails du carnet d’adresses vous parviennent. Aucun rappel n’est prévu maintenant.",
         "test.intro": "Ceci est un test : les mails du carnet d’adresses vous parviennent.",
-        "release.subject": "Une nouvelle version du carnet d’adresses : {version}",
-        "release.text": "La version {version} est sortie ; ce site est en {current}.",
-        "release.link": "Notes de version : {url}",
-        "release.settings": "Réglages → Version : {site}",
     },
     "it": {
         "subject.one": "Promemoria: {first}",
@@ -135,12 +116,8 @@ TEXT = {
         "years": "{years} anni",
         "settings": "Impostazioni → Notifiche: {site}",
         "test.subject": "Prova delle notifiche",
-        "test.none": "Questa è una prova: le mail della rubrica ti arrivano. Nessun evento nei prossimi {days} giorni.",
+        "test.none": "Questa è una prova: le mail della rubrica ti arrivano. Nessun promemoria è previsto ora.",
         "test.intro": "Questa è una prova: le mail della rubrica ti arrivano.",
-        "release.subject": "Una nuova versione della rubrica: {version}",
-        "release.text": "È uscita la versione {version}; questo sito usa la {current}.",
-        "release.link": "Note di rilascio: {url}",
-        "release.settings": "Impostazioni → Versione: {site}",
     },
 }
 
@@ -154,66 +131,86 @@ def prefs_item(owner):
 def prefs(owner, item=None):
     """The user's choice, with the defaults for what they never chose."""
     item = prefs_item(owner) if item is None else item
-    found = {key: contacts.plain(item[key]) if key in item else (list(value) if isinstance(value, list) else value) for key, value in DEFAULTS.items()}
-    found["days"] = sorted({day for day in found["days"] if day in DAYS}) or [0]
+    found = {key: contacts.plain(item[key]) if key in item else value for key, value in DEFAULTS.items()}
+    found["rules"] = [dict(rule) for rule in found["rules"] or []]
     return found
 
 
-def scheduled(found):
-    return any(found[kind] for kind in EVENT_KINDS) or found["releases"]
+def active_rules(found):
+    return [rule for rule in found["rules"] if rule.get("enabled")]
 
 
-def public_state(owner, admin):
-    found = prefs(owner)
-    if not admin:
-        found.pop("releases")
-    return {**found, "mail": mail_on(), "admin": admin}
+def public_state(owner):
+    return {**prefs(owner), "mail": mail_on()}
 
 
 def mail_on():
     return bool(os.environ.get("SENDER")) and not contacts.demo()
 
 
-def save(owner, payload, admin):
+def bad(detail):
+    return contacts.ApiError(400, "bad_notifications", detail)
+
+
+def clean_rules(value, before):
+    """The rules the page sends, checked; a rule without an id is new."""
+    if not isinstance(value, list) or len(value) > RULES_MAX:
+        raise bad("rules")
+    known = {rule["id"] for rule in before}
+    rules, seen = [], set()
+    for entry in value:
+        if not isinstance(entry, dict):
+            raise bad("rules")
+        scope, kind, days, enabled = entry.get("scope"), entry.get("kind"), entry.get("days"), entry.get("enabled", True)
+        if scope not in SCOPES or kind not in KINDS:
+            raise bad("rules")
+        if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= DAYS_MAX:
+            raise bad("days")
+        if not isinstance(enabled, bool):
+            raise bad("rules")
+        rule_id = entry.get("id")
+        if rule_id is None or rule_id not in known or not RULE_ID_RE.fullmatch(str(rule_id)):
+            rule_id = secrets.token_hex(4)
+        if (scope, kind, days) in seen:
+            raise contacts.ApiError(409, "notification_exists")
+        seen.add((scope, kind, days))
+        rules.append({"id": rule_id, "scope": scope, "kind": kind, "days": days, "enabled": enabled})
+    return rules
+
+
+def save(owner, payload):
     if not isinstance(payload, dict):
         raise contacts.ApiError(400, "bad_json_object")
     item = prefs_item(owner)
     found = prefs(owner, item)
-    for key in ("birthdays", "anniversaries", "dates", "starred_only", "sync_errors", "releases"):
-        if key not in payload:
-            continue
-        if not isinstance(payload[key], bool):
-            raise contacts.ApiError(400, "bad_notifications", key)
-        if key == "releases" and not admin:
-            continue
-        found[key] = payload[key]
-    if "days" in payload:
-        days = payload["days"]
-        if not isinstance(days, list) or not days or any(isinstance(day, bool) or day not in DAYS for day in days):
-            raise contacts.ApiError(400, "bad_notifications", "days")
-        found["days"] = sorted(set(days))
+    if "rules" in payload:
+        found["rules"] = clean_rules(payload["rules"], found["rules"])
+    if "sync_errors" in payload:
+        if not isinstance(payload["sync_errors"], bool):
+            raise bad("sync_errors")
+        found["sync_errors"] = payload["sync_errors"]
     if "hour" in payload:
         hour = payload["hour"]
         if isinstance(hour, bool) or not isinstance(hour, int) or not 0 <= hour <= 23:
-            raise contacts.ApiError(400, "bad_notifications", "hour")
+            raise bad("hour")
         found["hour"] = hour
     if "timezone" in payload:
         zone = payload["timezone"]
         if not isinstance(zone, str) or len(zone) > 64 or not TIMEZONE_RE.fullmatch(zone):
-            raise contacts.ApiError(400, "bad_notifications", "timezone")
+            raise bad("timezone")
         found["timezone"] = zone
     # A new hour or zone may make today's reminder due again; "sent" keeps it
     # from coming twice.
     record = {**found, "pk": contacts.user_pk(owner), "sk": "NOTIFY", "at": contacts.now_iso()}
-    for key in ("sent", "release_sent"):
+    for key in ("sent", "test_at"):
         if key in item:
             record[key] = item[key]
     contacts.table().put_item(Item=record)
-    if scheduled(found):
+    if active_rules(found):
         contacts.table().put_item(Item={"pk": "NOTIFY", "sk": owner, "at": contacts.now_iso()})
     else:
         contacts.table().delete_item(Key={"pk": "NOTIFY", "sk": owner})
-    return public_state(owner, admin)
+    return public_state(owner)
 
 
 def sync_errors_on(owner):
@@ -257,28 +254,35 @@ def falls_on(month, day, when):
     return (month, day) == (2, 29) and (when.month, when.day) == (2, 28) and not leap
 
 
-def upcoming(owner, found, today):
-    """Every event the user asked for in the days asked for after today:
-    a list of (days, date, name, kind, label, year) by day and name."""
-    kinds = {kind for kind in EVENT_KINDS if found[kind]}
-    if not kinds:
+def in_scope(scope, item, hidden):
+    if scope == "starred":
+        return bool(item.get("starred"))
+    if scope == "hidden":
+        return contacts.is_hidden(item, hidden)
+    return True
+
+
+def upcoming(owner, rules, today):
+    """Every event that one of the rules makes due today: a list of
+    (days, date, name, kind, label, year) by day and name, each once."""
+    if not rules:
         return []
-    events = []
-    fields = ["id", "prefix", "first", "middle", "last", "suffix", "company", "nickname", "emails", "phones",
-              "birthday", "hidden_birthday", "dates", "starred"]
+    hidden = contacts.hidden_uids(owner) if any(rule["scope"] == "hidden" for rule in rules) else frozenset()
+    fields = ["id", "uid", "prefix", "first", "middle", "last", "suffix", "company", "nickname", "emails", "phones",
+              "birthday", "hidden_birthday", "dates", "starred", "hidden"]
+    found = {}
     for item in contacts.all_current(owner, fields):
-        if found["starred_only"] and not item.get("starred"):
-            continue
         name = vcard.display_name(item) or contacts.first_value(item) or "—"
-        for kind, label, month, day, year in card_events(item):
-            if kind not in kinds:
+        events = card_events(item)
+        for rule in rules:
+            if not in_scope(rule["scope"], item, hidden):
                 continue
-            for days in found["days"]:
-                when = today + timedelta(days=days)
-                if falls_on(month, day, when):
-                    events.append((days, when, name, kind, label, year))
-    events.sort(key=lambda event: (event[0], event[2].casefold(), event[4]))
-    return events
+            when = today + timedelta(days=rule["days"])
+            for kind, label, month, day, year in events:
+                if kind == rule["kind"] and falls_on(month, day, when):
+                    # Two rules may name one event: it is told once.
+                    found[(item.get("id"), kind, label, month, day, rule["days"])] = (rule["days"], when, name, kind, label, year)
+    return sorted(found.values(), key=lambda event: (event[0], event[2].casefold(), event[4]))
 
 
 def event_line(words, event):
@@ -332,7 +336,7 @@ def site():
 
 def reminder(owner, found, today):
     """Mails the events due; whether a mail went."""
-    events = upcoming(owner, found, today)
+    events = upcoming(owner, active_rules(found), today)
     if not events:
         return False
     words = TEXT[contacts.user_language(owner)]
@@ -342,30 +346,20 @@ def reminder(owner, found, today):
 
 
 def test(owner):
-    """Settings → Notifications → Send a test: the reminder of now, whatever
-    the hour, or a word that the mails arrive."""
+    """Settings → Notifications → Send a test mail: the reminder of today,
+    whatever the hour, or a word that the mails arrive."""
     if not mail_on():
         raise contacts.ApiError(409, "notifications_off")
     item = prefs_item(owner)
-    last = contacts.as_int(item.get("test_at"))
     now = int(datetime.now(timezone.utc).timestamp())
-    if now - last < TEST_SECONDS:
+    if now - contacts.as_int(item.get("test_at")) < TEST_SECONDS:
         raise contacts.ApiError(429, "notifications_wait")
     found = prefs(owner, item)
-    today = local_now(found["timezone"]).date()
     words = TEXT[contacts.user_language(owner)]
-    # Nothing chosen yet: the test shows what every kind of event would.
-    if not any(found[kind] for kind in EVENT_KINDS):
-        found = {**found, **{kind: True for kind in EVENT_KINDS}}
-    events = upcoming(owner, found, today)
-    if events:
-        text = "\n\n".join([words["test.intro"], digest(words, events), words["settings"].format(site=site())])
-    else:
-        text = "\n\n".join([words["test.none"].format(days=max(found["days"]) + 1), words["settings"].format(site=site())])
-    if item:
-        contacts.table().put_item(Item={**item, "test_at": now})
-    else:
-        contacts.table().put_item(Item={"pk": contacts.user_pk(owner), "sk": "NOTIFY", "test_at": now})
+    events = upcoming(owner, active_rules(found), local_now(found["timezone"]).date())
+    intro = words["test.intro"] if events else words["test.none"]
+    text = "\n\n".join(part for part in (intro, digest(words, events) if events else "", words["settings"].format(site=site())) if part)
+    contacts.table().put_item(Item={**item, "pk": contacts.user_pk(owner), "sk": "NOTIFY", "test_at": now})
     if not send(owner, words["test.subject"], text):
         raise contacts.ApiError(502, "notifications_failed")
     return {"sent": True}
@@ -384,73 +378,21 @@ def local_now(zone, now=None):
         return now
 
 
-def admins():
-    pool = contacts.env("USER_POOL_ID")
-    found = set()
-    for page in contacts.cognito().get_paginator("list_users_in_group").paginate(UserPoolId=pool, GroupName=contacts.admin_group()):
-        found.update(contacts.user_email(user) for user in page.get("Users", []))
-    return found
-
-
-def release_mail(owner, info):
-    words = TEXT[contacts.user_language(owner)]
-    latest = info["newer"][0]
-    text = "\n\n".join([
-        words["release.text"].format(version=latest["version"], current=info["version"]),
-        words["release.link"].format(url=latest.get("url") or info["url"]),
-        words["release.settings"].format(site=site()),
-    ])
-    return send(owner, words["release.subject"].format(version=latest["version"]), text)
-
-
-def notify_user(owner, now, context):
-    """Whatever is due for one user at this hour; what was sent."""
+def notify_user(owner, now):
+    """The reminder of one user, if this is their hour; whether it was mailed."""
     item = prefs_item(owner)
-    if not item:
-        contacts.table().delete_item(Key={"pk": "NOTIFY", "sk": owner})
-        return []
     found = prefs(owner, item)
+    if not active_rules(found):
+        contacts.table().delete_item(Key={"pk": "NOTIFY", "sk": owner})
+        return False
     local = local_now(found["timezone"], now)
-    if local.hour != found["hour"]:
-        return []
     today = local.date().isoformat()
-    sent, changes = [], {}
-    if item.get("sent") != today:
-        if reminder(owner, found, local.date()):
-            sent.append("reminder")
-        # A day without events is done too.
-        changes["sent"] = today
-    if found["releases"] and owner in context.admins():
-        info = context.releases()
-        if info.get("newer") and info["newer"][0]["version"] != item.get("release_sent"):
-            if release_mail(owner, info):
-                sent.append("release")
-                changes["release_sent"] = info["newer"][0]["version"]
-    if changes:
-        contacts.table().put_item(Item={**prefs_item(owner), **changes})
-    return sent
-
-
-class Run:
-    """What the users of one run share, read once and only when needed."""
-
-    def __init__(self):
-        self._admins = None
-        self._releases = None
-
-    def admins(self):
-        if self._admins is None:
-            try:
-                self._admins = admins()
-            except Exception:
-                logger.exception("administrators not read")
-                self._admins = set()
-        return self._admins
-
-    def releases(self):
-        if self._releases is None:
-            self._releases = contacts.version_info()
-        return self._releases
+    if local.hour != found["hour"] or item.get("sent") == today:
+        return False
+    mailed = reminder(owner, found, local.date())
+    # A day without events is done too.
+    contacts.table().put_item(Item={**prefs_item(owner), "sent": today})
+    return mailed
 
 
 def handler(event, context):
@@ -459,7 +401,6 @@ def handler(event, context):
     if not mail_on():
         return {"users": 0}
     now = datetime.now(timezone.utc)
-    run = Run()
     users, mails = 0, 0
     kwargs = {"KeyConditionExpression": Key("pk").eq("NOTIFY")}
     while True:
@@ -467,7 +408,7 @@ def handler(event, context):
         for entry in page.get("Items", []):
             users += 1
             try:
-                mails += len(notify_user(entry["sk"], now, run))
+                mails += notify_user(entry["sk"], now)
             except Exception:
                 logger.exception("notifications of %s failed", entry["sk"])
         if not page.get("LastEvaluatedKey"):

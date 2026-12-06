@@ -2,12 +2,18 @@ import os
 import unittest
 from datetime import date, datetime, timezone
 
+from boto3.dynamodb.conditions import Key
+
 import contacts
 import contacts_test as fakes
 import notifications
 
 OWNER = fakes.OWNER
 OTHER = fakes.OTHER
+
+
+def rule(scope="all", kind="birthdays", days=0, **extra):
+    return {"scope": scope, "kind": kind, "days": days, **extra}
 
 
 class NotificationsTest(unittest.TestCase):
@@ -25,47 +31,50 @@ class NotificationsTest(unittest.TestCase):
         os.environ.update({"SENDER": "contacts@example.com", "SITE_URL": "https://contacts.example.com", "DEMO": "false"})
         self.addCleanup(os.environ.pop, "SENDER", None)
 
-    def save(self, admin=False, **choice):
-        status, data = self.call("PUT", "/api/notifications", choice, admin=admin)
+    def save(self, **choice):
+        status, data = self.call("PUT", "/api/notifications", choice)
         self.assertEqual(status, 200, data)
         return data
 
     def run_hour(self, when):
         now = datetime(*when, tzinfo=timezone.utc)
-        sent = []
-        run = notifications.Run()
-        for entry in self.table.query(KeyConditionExpression=fakes_key("NOTIFY"))["Items"]:
-            sent += notifications.notify_user(entry["sk"], now, run)
-        return sent
+        return [entry["sk"] for entry in self.table.query(KeyConditionExpression=Key("pk").eq("NOTIFY"))["Items"]
+                if notifications.notify_user(entry["sk"], now)]
 
     def test_defaults_and_validation(self):
         status, data = self.call("GET", "/api/notifications")
         self.assertEqual(status, 200)
-        self.assertEqual((data["birthdays"], data["sync_errors"], data["days"], data["mail"]), (False, True, [0], True))
-        self.assertNotIn("releases", data)
-        for bad in ({"days": [2]}, {"days": []}, {"hour": 24}, {"hour": True}, {"birthdays": "yes"}, {"timezone": "../etc"}):
+        self.assertEqual((data["rules"], data["sync_errors"], data["hour"], data["mail"]), ([], True, 9, True))
+        for bad in ({"rules": [rule(scope="favourite")]}, {"rules": [rule(kind="weddings")]}, {"rules": [rule(days=-1)]},
+                    {"rules": [rule(days=366)]}, {"rules": [rule(days=True)]}, {"rules": [rule(enabled="yes")]},
+                    {"rules": "x"}, {"hour": 24}, {"sync_errors": "no"}, {"timezone": "../etc"}):
             status, data = self.call("PUT", "/api/notifications", bad)
             self.assertEqual((status, data["code"]), (400, "bad_notifications"), bad)
-        # Only an administrator hears about releases.
-        self.assertNotIn("releases", self.save(releases=True))
-        self.assertFalse(notifications.prefs(OWNER)["releases"])
-        self.assertTrue(self.save(admin=True, releases=True)["releases"])
+        status, data = self.call("PUT", "/api/notifications", {"rules": [rule(), rule(enabled=False)]})
+        self.assertEqual((status, data["code"]), (409, "notification_exists"))
 
-    def test_the_schedule_lists_only_who_wants_something(self):
-        self.save(birthdays=True)
+    def test_rules_keep_their_ids_and_can_be_turned_off_or_deleted(self):
+        data = self.save(rules=[rule(), rule(scope="starred", kind="dates", days=5)])
+        first, second = data["rules"]
+        self.assertTrue(first["enabled"])
         self.assertIn(("NOTIFY", OWNER), self.table.items)
-        self.save(birthdays=False, sync_errors=False)
+        data = self.save(rules=[{**first, "enabled": False}, second])
+        self.assertEqual([(r["id"], r["enabled"]) for r in data["rules"]], [(first["id"], False), (second["id"], True)])
+        # Only rules that are off: not on the schedule.
+        self.save(rules=[{**first, "enabled": False}])
         self.assertNotIn(("NOTIFY", OWNER), self.table.items)
+        self.assertEqual(self.save(rules=[])["rules"], [])
 
     def test_reminder_at_the_users_hour(self):
         self.create(birthday="1990-12-07")
         self.create(first="Иван", birthday="--12-09", starred=True)
         self.create(first="Олег", dates=[{"label": "anniversary", "value": "2016-12-07"}, {"label": "Знакомство", "value": "--12-07", "hidden": True}])
-        self.save(birthdays=True, anniversaries=True, dates=True, days=[1, 3], hour=9, timezone="Europe/Moscow")
+        self.save(rules=[rule(days=1), rule(kind="anniversaries", days=1), rule(kind="dates", days=1), rule(scope="starred", days=3)],
+                  hour=9, timezone="Europe/Moscow")
         self.locale[OWNER] = "ru"
         # 9:00 in Moscow is 6:00 UTC on 6 December.
         self.assertEqual(self.run_hour((2026, 12, 6, 5)), [])
-        self.assertEqual(self.run_hour((2026, 12, 6, 6)), ["reminder"])
+        self.assertEqual(self.run_hour((2026, 12, 6, 6)), [OWNER])
         mail = self.ses.sent[0]
         self.assertEqual(mail["to"], [OWNER])
         self.assertEqual(mail["subject"], "Напоминание: Анна Петрова и ещё 3")
@@ -73,25 +82,43 @@ class NotificationsTest(unittest.TestCase):
         self.assertIn("Через 3 дн., 2026-12-09:\n• Иван Петрова — день рождения\n\nНастройки → Оповещения: https://contacts.example.com", mail["text"])
         # Once a day.
         self.assertEqual(self.run_hour((2026, 12, 6, 6)), [])
-        # Only the starred cards.
-        self.save(starred_only=True, days=[0])
-        self.assertEqual(self.run_hour((2026, 12, 9, 6)), ["reminder"])
-        self.assertEqual(self.ses.sent[-1]["subject"], "Напоминание: Иван Петрова")
 
-    def test_no_events_no_mail(self):
-        self.create(birthday="1990-05-04")
-        self.save(birthdays=True)
+    def test_scopes_and_one_line_per_event(self):
+        self.create(first="Обычный", birthday="1990-12-06")
+        self.create(first="Избранный", birthday="1990-12-06", starred=True)
+        self.create(first="Скрытый", birthday="1990-12-06", hidden=True)
+
+        def names(*scopes):
+            return [event[2] for event in notifications.upcoming(OWNER, [rule(scope=scope) for scope in scopes], date(2026, 12, 6))]
+
+        self.assertEqual(names("starred"), ["Избранный Петрова"])
+        self.assertEqual(names("hidden"), ["Скрытый Петрова"])
+        # Two rules that name one event: it is told once.
+        self.assertEqual(names("all", "starred"), ["Избранный Петрова", "Обычный Петрова", "Скрытый Петрова"])
+
+    def test_a_card_in_a_hidden_group_is_hidden(self):
+        made = self.create(first="Вера", birthday="1990-12-06")
+        status, group = self.call("POST", "/api/groups", {"name": "Тайные", "members": [made["id"]]})
+        self.assertEqual(status, 201, group)
+        status, group = self.call("PUT", f"/api/groups/{group['id']}", {"etag": group["etag"], "hidden": True})
+        self.assertEqual((status, group.get("hidden")), (200, True), group)
+        events = notifications.upcoming(OWNER, [rule(scope="hidden")], date(2026, 12, 6))
+        self.assertEqual([event[2] for event in events], ["Вера Петрова"])
+
+    def test_turned_off_rule_sends_nothing(self):
+        self.create(birthday="1990-12-06")
+        data = self.save(rules=[rule(), rule(days=7)])
+        self.save(rules=[{**data["rules"][0], "enabled": False}, data["rules"][1]])
         self.assertEqual(self.run_hour((2026, 12, 6, 9)), [])
         self.assertEqual(self.ses.sent, [])
         self.assertEqual(notifications.prefs_item(OWNER)["sent"], "2026-12-06")
 
     def test_29_february(self):
         self.create(birthday="2000-02-29")
-        found = notifications.prefs(OWNER)
-        found["birthdays"] = True
-        self.assertEqual(len(notifications.upcoming(OWNER, found, date(2027, 2, 28))), 1)
-        self.assertEqual(len(notifications.upcoming(OWNER, found, date(2028, 2, 28))), 0)
-        self.assertEqual(len(notifications.upcoming(OWNER, found, date(2028, 2, 29))), 1)
+        rules = [rule()]
+        self.assertEqual(len(notifications.upcoming(OWNER, rules, date(2027, 2, 28))), 1)
+        self.assertEqual(len(notifications.upcoming(OWNER, rules, date(2028, 2, 28))), 0)
+        self.assertEqual(len(notifications.upcoming(OWNER, rules, date(2028, 2, 29))), 1)
 
     def test_sync_errors_can_be_turned_off(self):
         self.assertTrue(contacts.send_sync_alert(OWNER, "google", "error", "500"))
@@ -99,24 +126,11 @@ class NotificationsTest(unittest.TestCase):
         self.assertFalse(contacts.send_sync_alert(OWNER, "google", "error", "500"))
         self.assertEqual(len(self.ses.sent), 1)
 
-    def test_release_mail_once_to_administrators(self):
-        self.cognito.groups["admins"].add(OWNER)
-        self.save(admin=True, releases=True, hour=9)
-        info = {"version": "v0.8.3", "url": "https://github.com/o/r/releases", "newer": [{"version": "v0.9.0", "url": "https://github.com/o/r/releases/tag/v0.9.0"}]}
-        contacts.version_info = lambda: info
-        self.addCleanup(setattr, contacts, "version_info", ORIGINAL_VERSION_INFO)
-        self.assertEqual(self.run_hour((2026, 12, 6, 9)), ["release"])
-        self.assertEqual(self.ses.sent[0]["subject"], "A new version of the address book: v0.9.0")
-        self.assertEqual(self.run_hour((2026, 12, 7, 9)), [])
-        # No longer an administrator: no mail.
-        info["newer"] = [{"version": "v0.9.1", "url": ""}]
-        self.cognito.groups["admins"].clear()
-        self.assertEqual(self.run_hour((2026, 12, 8, 9)), [])
-
     def test_test_mail(self):
         status, data = self.call("POST", "/api/notifications/test")
         self.assertEqual((status, data), (200, {"sent": True}))
         self.assertEqual(self.ses.sent[0]["subject"], "Test of the notifications")
+        self.assertIn("No reminder is due now", self.ses.sent[0]["text"])
         status, data = self.call("POST", "/api/notifications/test")
         self.assertEqual((status, data["code"]), (429, "notifications_wait"))
         os.environ["SENDER"] = ""
@@ -124,24 +138,15 @@ class NotificationsTest(unittest.TestCase):
         self.assertEqual((status, data["code"]), (409, "notifications_off"))
 
     def test_handler_without_sender_does_nothing(self):
-        self.save(birthdays=True)
+        self.save(rules=[rule()])
         os.environ["SENDER"] = ""
         self.assertEqual(notifications.handler({}, None), {"users": 0})
 
     def test_deleted_user_leaves_the_schedule(self):
-        self.save(birthdays=True)
+        self.save(rules=[rule()])
         self.cognito.users[OWNER] = {"Username": OWNER}
         contacts.delete_user(OWNER)
         self.assertNotIn(("NOTIFY", OWNER), self.table.items)
-
-
-ORIGINAL_VERSION_INFO = contacts.version_info
-
-
-def fakes_key(pk):
-    from boto3.dynamodb.conditions import Key
-
-    return Key("pk").eq(pk)
 
 
 if __name__ == "__main__":

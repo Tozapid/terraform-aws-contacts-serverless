@@ -3535,10 +3535,19 @@
     ]);
   }
 
-  // Notifications by mail: the events of the calendar to be reminded of, when,
-  // and the mails about the site itself (a failing sync, a new release for
-  // administrators). Every change is saved at once, with the time zone of this
-  // browser, in which the reminder comes at the hour chosen.
+  // Notifications by mail. Each reminder is a rule on a line of its own —
+  // which contacts, which events of the calendar, how many days before — that
+  // can be turned off or deleted; one more is put together on the last line.
+  // The mails about a failing sync are a switch of their own. Every change is
+  // saved at once, with the time zone of this browser, in which the reminder
+  // comes at the hour chosen.
+  const NOTIFY_SCOPES = ["all", "starred", "hidden"];
+  const NOTIFY_KINDS = ["birthdays", "anniversaries", "dates"];
+
+  function notifyDays(days) {
+    return days === 0 ? t("notify.day.0") : days === 1 ? t("notify.day.1") : t("notify.day.n", { count: days });
+  }
+
   async function showNotifications(part) {
     part.replaceChildren(el("p", { class: "muted" }, t("loading")));
     let prefs;
@@ -3549,19 +3558,18 @@
       return;
     }
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-    const save = async (change) => {
+    // What the line to add a rule holds, kept while the tab is redrawn.
+    const draft = { scope: "all", kind: "birthdays", when: "0", days: 2 };
+    const save = async (change, done) => {
       try {
         prefs = await api("/notifications", { method: "PUT", body: { ...change, timezone: zone } });
-        toast(t("notify.saved"));
+        toast(done || t("notify.saved"));
       } catch (error) {
         toast(error.message);
       }
       draw();
     };
-    const box = (key, text, hint) => el("label", { class: "check" }, [
-      el("input", { type: "checkbox", checked: Boolean(prefs[key]), onchange: (event) => save({ [key]: event.target.checked }) }),
-      hint ? el("span", {}, [text, el("span", { class: "muted small block" }, hint)]) : text,
-    ]);
+    const plain = (rule) => ({ id: rule.id, scope: rule.scope, kind: rule.kind, days: rule.days, enabled: rule.enabled });
     const test = async (event) => {
       const button = event.target;
       button.disabled = true;
@@ -3573,42 +3581,76 @@
       }
       button.disabled = false;
     };
+    const select = (value, options, onchange, label) => el("select", { class: "lang-select", "aria-label": label, onchange: (event) => onchange(event.target.value) },
+      options.map(([key, text]) => el("option", { value: key, selected: key === value }, text)));
+
+    function ruleRow(rule) {
+      const others = prefs.rules.filter((other) => other.id !== rule.id);
+      const text = [t("notify.scope." + rule.scope), t("notify.kind." + rule.kind), notifyDays(rule.days)].join(" · ");
+      return el("li", { class: rule.enabled ? "notify-rule" : "notify-rule off" }, [
+        el("label", { class: "check" }, [
+          el("input", {
+            type: "checkbox",
+            checked: rule.enabled,
+            "aria-label": t(rule.enabled ? "notify.turnOff" : "notify.turnOn"),
+            onchange: (event) => save({ rules: prefs.rules.map((one) => plain(one.id === rule.id ? { ...one, enabled: event.target.checked } : one)) },
+              t(event.target.checked ? "notify.turnedOn" : "notify.turnedOff")),
+          }),
+          el("span", {}, text),
+        ]),
+        el("button", {
+          type: "button",
+          class: "icon-button remove",
+          title: t("notify.delete"),
+          "aria-label": t("notify.delete") + ": " + text,
+          onclick: () => save({ rules: others.map(plain) }, t("notify.deleted")),
+        }, "✕"),
+      ]);
+    }
+
+    function addRow() {
+      const days = el("input", {
+        type: "number", min: "2", max: "365", value: String(draft.days), class: "notify-days",
+        "aria-label": t("notify.daysBefore"),
+        oninput: (event) => { draft.days = Number(event.target.value); },
+      });
+      const add = () => {
+        const count = draft.when === "other" ? Math.round(draft.days) : Number(draft.when);
+        if (!Number.isFinite(count) || count < 0 || count > 365) {
+          toast(t("notify.badDays"));
+          return;
+        }
+        save({ rules: [...prefs.rules.map(plain), { scope: draft.scope, kind: draft.kind, days: count, enabled: true }] }, t("notify.added"));
+      };
+      return el("div", { class: "notify-add" }, [
+        select(draft.scope, NOTIFY_SCOPES.map((key) => [key, t("notify.scope." + key)]), (value) => { draft.scope = value; }, t("notify.whose")),
+        select(draft.kind, NOTIFY_KINDS.map((key) => [key, t("notify.kind." + key)]), (value) => { draft.kind = value; }, t("notify.what")),
+        select(draft.when, [["0", t("notify.day.0")], ["1", t("notify.day.1")], ["other", t("notify.day.other")]], (value) => {
+          draft.when = value;
+          draw();
+        }, t("notify.when")),
+        draft.when === "other" ? el("span", { class: "notify-days-wrap" }, [days, t("notify.daysBefore")]) : null,
+        el("button", { type: "button", class: "primary", onclick: add }, t("notify.add")),
+      ]);
+    }
+
     function draw() {
-      const events = ["birthdays", "anniversaries", "dates"].some((key) => prefs[key]);
-      const days = prefs.days || [0];
       fill(part, [
         state.me.demo ? el("p", { class: "demo-note" }, t("notify.demo")) : !prefs.mail ? el("p", { class: "demo-note" }, t("notify.off")) : null,
         el("p", { class: "muted small" }, t("notify.hint", { email: state.me.email })),
-        el("fieldset", { class: "group" }, [
-          el("legend", {}, t("notify.events")),
-          box("birthdays", t("notify.birthdays")),
-          box("anniversaries", t("notify.anniversaries")),
-          box("dates", t("notify.dates")),
-          box("starred_only", t("notify.starredOnly")),
+        el("h3", { class: "sync-title notify-title" }, t("notify.reminders")),
+        prefs.rules.length ? el("ul", { class: "notify-rules" }, prefs.rules.map(ruleRow)) : el("p", { class: "muted small" }, t("notify.none")),
+        addRow(),
+        el("div", { class: "notify-hour" }, [
+          t("notify.hour"),
+          select(String(prefs.hour), Array.from({ length: 24 }, (_, hour) => [String(hour), String(hour).padStart(2, "0") + ":00"]),
+            (value) => save({ hour: Number(value) }), t("notify.hour")),
+          el("span", { class: "muted small" }, t("notify.zone", { zone: prefs.timezone === zone ? zone : `${prefs.timezone} → ${zone}` })),
         ]),
-        el("fieldset", { class: "group", disabled: !events }, [
-          el("legend", {}, t("notify.when")),
-          ...[0, 1, 3, 7].map((day) => el("label", { class: "check" }, [
-            el("input", {
-              type: "checkbox",
-              checked: days.includes(day),
-              // At least one day stays chosen.
-              disabled: days.length === 1 && days.includes(day),
-              onchange: (event) => save({ days: event.target.checked ? [...days, day] : days.filter((other) => other !== day) }),
-            }),
-            t("notify.day." + day),
-          ])),
-          el("label", { class: "notify-hour" }, [
-            t("notify.hour") + " ",
-            el("select", { class: "lang-select", onchange: (event) => save({ hour: Number(event.target.value) }) },
-              Array.from({ length: 24 }, (_, hour) => el("option", { value: String(hour), selected: hour === prefs.hour }, String(hour).padStart(2, "0") + ":00"))),
-          ]),
-          el("p", { class: "muted small" }, t("notify.zone", { zone: prefs.timezone === zone ? zone : `${prefs.timezone} → ${zone}` })),
-        ]),
-        el("fieldset", { class: "group" }, [
-          el("legend", {}, t("notify.system")),
-          box("sync_errors", t("notify.syncErrors"), t("notify.syncErrorsHint")),
-          prefs.admin ? box("releases", t("notify.releases"), t("notify.releasesHint")) : null,
+        el("h3", { class: "sync-title" }, t("notify.system")),
+        el("label", { class: "check" }, [
+          el("input", { type: "checkbox", checked: prefs.sync_errors, onchange: (event) => save({ sync_errors: event.target.checked }) }),
+          el("span", {}, [t("notify.syncErrors"), el("span", { class: "muted small block" }, t("notify.syncErrorsHint"))]),
         ]),
         el("div", { class: "actions start" }, [
           el("button", { type: "button", disabled: !prefs.mail, onclick: test }, t("notify.test")),

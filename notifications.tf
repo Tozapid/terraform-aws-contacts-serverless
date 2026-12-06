@@ -1,9 +1,9 @@
 # Notifications by mail (lambda/notifications.py): a function that EventBridge
-# wakes every hour. A user who chose reminders in Settings → Notifications
-# gets, at the hour they chose in their own time zone, one mail with the
-# birthdays, anniversaries and other dates of their cards coming up; an
-# administrator who asked for it hears about a new release. Only with
-# local.alerts, as the mails about a failing sync: the demo sends nothing.
+# wakes every hour. A user with reminders in Settings → Notifications (rules
+# such as "starred · birthdays · a day before") gets, at the hour they chose
+# in their own time zone, one mail with the events of their cards that the
+# rules make due. Only with local.alerts, as the mails about a failing sync:
+# the demo sends nothing.
 
 resource "aws_cloudwatch_log_group" "notifications" {
   #checkov:skip=CKV_AWS_158:CloudWatch's own encryption is enough for these logs. A customer managed key would add a monthly charge.
@@ -18,7 +18,7 @@ resource "aws_lambda_function" "notifications" {
   #checkov:skip=CKV_AWS_50:X-Ray is disabled to avoid extra cost on a low-traffic app.
   #checkov:skip=CKV_AWS_115:Reserved concurrency is left to the account pool.
   #checkov:skip=CKV_AWS_116:A failed run is logged; the next hour comes on schedule, and a user not reminded today is reminded tomorrow.
-  #checkov:skip=CKV_AWS_117:The function calls public AWS endpoints and the release feed on GitHub.
+  #checkov:skip=CKV_AWS_117:The function only calls public AWS endpoints for DynamoDB, Cognito and SES.
   #checkov:skip=CKV_AWS_173:Environment values are names and addresses, not secrets.
   #checkov:skip=CKV_AWS_272:Code signing is not used for this internal function.
   count = local.alerts ? 1 : 0
@@ -40,12 +40,9 @@ resource "aws_lambda_function" "notifications" {
       PYTHON_LAZY_IMPORTS = local.python_lazy_imports
       TABLE_NAME          = aws_dynamodb_table.main.name
       USER_POOL_ID        = aws_cognito_user_pool.main.id
-      ADMIN_GROUP         = aws_cognito_user_group.admins.name
       SITE_URL            = local.site_url
       UID_DOMAIN          = local.site_host
       SENDER              = var.sender_address
-      VERSION             = local.version
-      RELEASES_REPOSITORY = var.releases_repository
     }
   }
 

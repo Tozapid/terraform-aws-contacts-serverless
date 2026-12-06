@@ -130,6 +130,7 @@ ERRORS = {
     "empty_contact": "A card needs at least a name, a company, a phone or an email",
     "bad_date": "A date is YYYY-MM-DD, or --MM-DD without a year",
     "bad_notifications": "A setting of the notifications is not valid",
+    "notification_exists": "Such a reminder is already there",
     "notifications_off": "This site sends no mail",
     "notifications_wait": "Wait a minute before the next test",
     "notifications_failed": "The mail was not sent",
@@ -295,9 +296,9 @@ def route(method, parts, event, owner):
         import notifications
 
         if parts == ["notifications"] and method == "GET":
-            return response(200, notifications.public_state(owner, is_admin(event)))
+            return response(200, notifications.public_state(owner))
         if parts == ["notifications"] and method == "PUT":
-            return response(200, notifications.save(owner, body_json(event), is_admin(event)))
+            return response(200, notifications.save(owner, body_json(event)))
         if parts == ["notifications", "test"] and method == "POST":
             return response(200, notifications.test(owner))
     if parts == ["sync-log"] and method == "GET":

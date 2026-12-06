@@ -692,10 +692,6 @@ dialog.modal { width: min(560px, calc(100% - 24px)); padding: 0; }
 .settings-body p { margin: 0; }
 fieldset.group { border: 1px solid var(--line); border-radius: var(--radius); margin: 0; padding: 10px 12px; display: grid; gap: 8px; }
 fieldset.group legend { padding: 0 4px; font-size: 13px; font-weight: 500; color: var(--muted); }
-fieldset.group:disabled { opacity: .55; }
-.notify-hour { display: flex; align-items: center; gap: 8px; font-size: 14px; }
-.notify-hour select { min-width: 0 !important; }
-.small.block { display: block; }
 .pair { display: grid; gap: 10px; }
 .qr { width: auto; height: auto; justify-self: start; image-rendering: pixelated; }
 .secret { font-size: 13px; letter-spacing: 0.05em; overflow-wrap: anywhere; }
@@ -805,6 +801,16 @@ svg.graph.panning { cursor: grabbing; }
 .sync-section:empty { display: none; }
 .sync-title { margin: 8px 0 0; padding-top: 12px; border-top: 1px solid var(--line); }
 .settings-body > .sync-section:first-child .sync-title { border-top: 0; padding-top: 0; margin-top: 0; }
+/* Settings → Notifications: a rule a line, and the line that adds one. */
+.notify-rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.notify-rule { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.notify-rule .check { flex: 1; min-width: 0; }
+.notify-rule.off .check span { color: var(--muted); text-decoration: line-through; }
+.notify-add, .notify-hour { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+.settings-body .notify-add .lang-select, .settings-body .notify-hour .lang-select { min-width: 0; width: auto; }
+.notify-days-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.notify-days { width: 72px !important; }
+.small.block { display: block; }
 .sync-log { list-style: none; margin: 0; padding: 0; display: grid; }
 .log-line { display: grid; grid-template-columns: 9.5em 9.5em minmax(0, 1fr); gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .log-line.warn .log-what strong { color: var(--warn); }
