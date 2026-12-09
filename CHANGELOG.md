@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.1
+
+### Security
+
+- The signed cookies of CloudFront are signed with SHA-256 instead of SHA-1 (RSASSA-PKCS1-v1_5, the same key), with the cookie `CloudFront-Hash-Algorithm=SHA256`.
+- The certificate of `domain_name` is ECDSA P-256 (`EC_prime256v1`) instead of RSA 2048: the next apply makes a new one and moves CloudFront to it.
+- The security policy of a custom domain is `TLSv1.2_2025` instead of `TLSv1.2_2021`: it drops the SHA-224 signature schemes and the CHACHA20 ciphers, and keeps TLS 1.3 with its post-quantum key exchange.
+
 ## v0.9.0
 
 ### Added

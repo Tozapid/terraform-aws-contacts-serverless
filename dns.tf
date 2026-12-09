@@ -18,6 +18,8 @@ resource "aws_acm_certificate" "web" {
   provider          = aws.global
   domain_name       = var.domain_name
   validation_method = "DNS"
+  # CloudFront takes ECDSA for viewers only on P-256, stronger than RSA 2048.
+  key_algorithm = "EC_prime256v1"
 
   lifecycle {
     create_before_destroy = true

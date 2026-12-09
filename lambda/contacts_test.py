@@ -783,7 +783,7 @@ class CookieTest(unittest.TestCase):
                 handle.write(signature)
             subprocess.run(["openssl", "rsa", "-in", key_path, "-pubout", "-out", os.path.join(folder, "pub.pem")], check=True, capture_output=True)
             check = subprocess.run(
-                ["openssl", "dgst", "-sha1", "-verify", os.path.join(folder, "pub.pem"), "-signature", os.path.join(folder, "sig"), os.path.join(folder, "policy")],
+                ["openssl", "dgst", "-sha256", "-verify", os.path.join(folder, "pub.pem"), "-signature", os.path.join(folder, "sig"), os.path.join(folder, "policy")],
                 capture_output=True, text=True,
             )
             self.assertIn("Verified OK", check.stdout)

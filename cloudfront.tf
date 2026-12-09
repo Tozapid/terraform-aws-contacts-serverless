@@ -303,6 +303,6 @@ resource "aws_cloudfront_distribution" "web" {
     acm_certificate_arn            = local.custom_domain ? aws_acm_certificate_validation.web[0].certificate_arn : null
     cloudfront_default_certificate = !local.custom_domain
     ssl_support_method             = local.custom_domain ? "sni-only" : null
-    minimum_protocol_version       = local.custom_domain ? "TLSv1.2_2021" : "TLSv1"
+    minimum_protocol_version       = local.custom_domain ? "TLSv1.2_2025" : "TLSv1"
   }
 }
