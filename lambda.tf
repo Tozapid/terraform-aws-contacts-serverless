@@ -31,8 +31,8 @@ data "archive_file" "api" {
     filename = "icloud_sync.py"
   }
   source {
-    content  = file("${path.module}/lambda/backup.py")
-    filename = "backup.py"
+    content  = file("${path.module}/lambda/export.py")
+    filename = "export.py"
   }
   source {
     content  = file("${path.module}/lambda/notifications.py")
@@ -88,7 +88,7 @@ resource "aws_lambda_function" "api" {
       GOOGLE_SYNC_FUNCTION      = local.google ? local.google_function : ""
       ICLOUD_PASSWORD_PREFIX    = local.icloud ? local.icloud_password_prefix : ""
       ICLOUD_SYNC_FUNCTION      = local.icloud ? local.icloud_function : ""
-      BACKUP_FUNCTION           = local.backup_function
+      EXPORT_FUNCTION           = local.export_function
       # Settings → Notifications: the test mail, and whether mails go at all.
       SENDER = local.alerts ? var.sender_address : ""
       # The demo shows the sync with Google, iCloud and devices without

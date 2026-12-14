@@ -337,9 +337,9 @@ def route(method, parts, event, owner):
         return response(200, export_vcards(owner, body_json(event)))
     # The full export: an archive of everything, built in the background.
     if parts == ["backup"] and method in ("GET", "POST"):
-        import backup
+        import export
 
-        return response(200, backup.start(owner) if method == "POST" else backup.public_state(backup.state(owner)))
+        return response(200, export.start(owner) if method == "POST" else export.public_state(export.state(owner)))
     raise ApiError(404, "not_found")
 
 

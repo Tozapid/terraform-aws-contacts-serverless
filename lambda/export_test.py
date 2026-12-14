@@ -4,7 +4,7 @@ import unittest
 import zipfile
 from unittest import mock
 
-import backup
+import export
 import contacts
 import contacts_test as fakes
 import vcard
@@ -38,7 +38,7 @@ class BackupTest(unittest.TestCase):
 
         data, archive = self.archive()
         self.assertEqual(data["counts"], {"contacts": 1, "versions": 4, "deleted": 1, "groups": 1, "photos": 1, "log": 1})
-        self.assertTrue(data["name"].startswith("contacts-backup-") and data["name"].endswith(".zip"))
+        self.assertTrue(data["name"].startswith("contacts-export-") and data["name"].endswith(".zip"))
         names = set(archive.namelist())
         self.assertEqual(names, {"README.txt", "contacts.vcf", "contacts.json", "history.json", "trash.json", "groups.json",
                                  "drafts.json", "sync-log.json", "devices.json", "photos/" + photo.rsplit("/", 1)[1]})
@@ -75,20 +75,20 @@ class BackupTest(unittest.TestCase):
         invoked = []
         client = mock.Mock()
         client.invoke.side_effect = lambda **kwargs: invoked.append(json.loads(kwargs["Payload"]))
-        with mock.patch.dict("os.environ", {"BACKUP_FUNCTION": "contacts-backup"}), mock.patch.object(contacts, "_lambda", client):
+        with mock.patch.dict("os.environ", {"EXPORT_FUNCTION": "contacts-export"}), mock.patch.object(contacts, "_lambda", client):
             status, data = self.call("POST", "/api/backup")
             self.assertEqual(data["status"], "running")
             # A second start while it runs is the same export.
             status, again = self.call("POST", "/api/backup")
             self.assertEqual((again["id"], len(invoked)), (data["id"], 1))
         self.assertEqual(invoked[0], {"owner": OWNER, "id": data["id"]})
-        backup.handler(invoked[0], None)
+        export.handler(invoked[0], None)
         status, data = self.call("GET", "/api/backup")
         self.assertEqual((data["status"], data["counts"]["contacts"]), ("done", 1))
 
     def test_a_failure_is_shown(self):
         self.create()
-        with mock.patch.object(backup, "write_archive", side_effect=RuntimeError("disk full")):
+        with mock.patch.object(export, "write_archive", side_effect=RuntimeError("disk full")):
             status, data = self.call("POST", "/api/backup")
         self.assertEqual((data["status"], data["error"]), ("error", "disk full"))
 

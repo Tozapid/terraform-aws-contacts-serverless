@@ -27,7 +27,7 @@ data "aws_iam_policy_document" "lambda" {
       aws_cloudwatch_log_group.dav,
       aws_cloudwatch_log_group.google,
       aws_cloudwatch_log_group.icloud,
-      [aws_cloudwatch_log_group.backup],
+      [aws_cloudwatch_log_group.export],
     ) : "${group.arn}:*"]
   }
 
@@ -110,9 +110,9 @@ data "aws_iam_policy_document" "lambda" {
 
   # Settings → Export starts the function that builds the archive.
   statement {
-    sid       = "StartBackup"
+    sid       = "StartExport"
     actions   = ["lambda:InvokeFunction"]
-    resources = ["arn:aws:lambda:${local.region}:${local.account_id}:function:${local.backup_function}"]
+    resources = ["arn:aws:lambda:${local.region}:${local.account_id}:function:${local.export_function}"]
   }
 
   # "Sync now" and the sync after connecting start the iCloud sync function.

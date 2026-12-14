@@ -3410,7 +3410,7 @@
   // cards with all their fields, the history, the trash, the groups, the sync
   // log and the photos), which a function of its own builds in the
   // background while the page asks for it.
-  const BACKUP_POLL = 3000;
+  const EXPORT_POLL = 3000;
 
   function showExport(part) {
     const status = el("div", { class: "backup-status" });
@@ -3447,7 +3447,7 @@
       start.disabled = data.status === "running";
       if (data.status === "running") {
         fill(status, el("p", { class: "muted" }, t("backup.running", { date: when(data.started) })));
-        timer = setTimeout(poll, BACKUP_POLL);
+        timer = setTimeout(poll, EXPORT_POLL);
       } else if (data.status === "done") {
         const counts = data.counts || {};
         fill(status, [
@@ -3501,6 +3501,9 @@
     const sections = config.demo ? [] : [["security", t("security.title")]];
     sections.push(["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
+    // Backups of the whole site (backups.js): administrators, where the
+    // module has them on, and in the demo turned off.
+    if (state.me.admin && (config.backup || config.demo) && window.SiteBackups) sections.push(["backups", window.SiteBackups.title(language)]);
     sections.push(["version", t("version.title")]);
     let current = sections.some(([key]) => key === section) ? section : sections[0][0];
     const body = el("div", { class: "settings-body" });
@@ -3534,7 +3537,15 @@
         },
       }, label)));
       body.replaceChildren();
-      if (current === "security") showSecurity(body);
+      if (current === "backups") {
+        window.SiteBackups.render(body, {
+          apiBase: config.apiBase || "/api",
+          token: async () => (await currentSession()).getIdToken().getJwtToken(),
+          lang: language,
+          demo: Boolean(config.demo),
+          contents: config.backupContents || {},
+        });
+      } else if (current === "security") showSecurity(body);
       else if (current === "display") showDisplay(body, () => {
         // Everything on screen is redrawn in the new language.
         close();
