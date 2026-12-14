@@ -20,7 +20,7 @@ Choose **Attach policies directly**, search for `AdministratorAccess`, tick it a
 
 ![AdministratorAccess ticked under Attach policies directly](images/iam-user/03-permissions.png)
 
-`AdministratorAccess` is the simple way for an account that holds only your own projects: the module makes S3 buckets, a DynamoDB table, Lambda functions and their IAM role, API Gateway, Cognito, CloudFront, ACM certificates, Route 53 records, SSM parameters, EventBridge rules and an SES identity. For a narrower policy, see the list in [What you need](../README.md#what-you-need).
+`AdministratorAccess` is the simple way for an account that holds only your own projects: the module makes S3 buckets, a DynamoDB table, Lambda functions and their IAM role, API Gateway, Cognito, CloudFront, ACM certificates, Route 53 records, SSM parameters, EventBridge Scheduler schedules and an SES identity. For a narrower policy, see the list in [What you need](../README.md#what-you-need).
 
 ## 3. Create an access key
 

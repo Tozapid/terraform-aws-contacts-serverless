@@ -31,7 +31,7 @@ partition:
                    come twice.
 
 A user with a rule that is on is also listed under pk = NOTIFY, sk = <email>,
-so that the function that EventBridge wakes every hour reads that list
+so that the function that EventBridge Scheduler wakes every hour reads that list
 instead of the whole table. At REMINDER_HOUR (9:00) in the user's time zone,
 which Settings → Display keeps in sk = SETTINGS (UTC without one), the user
 gets one mail with every event that some rule of theirs makes

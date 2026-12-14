@@ -51,7 +51,7 @@ flowchart LR
   CF -->|/api/*| API[API Gateway] --> L[Lambda: API]
   B -->|sign in| COG[Cognito]
   D[iPhone, Mac, Thunderbird] -->|CardDAV| DAV[API Gateway: dav domain] --> LD[Lambda: CardDAV]
-  EB[EventBridge] --> LG[Lambda: Google sync] <--> G[People API]
+  EB[EventBridge Scheduler] --> LG[Lambda: Google sync] <--> G[People API]
   EB --> LI[Lambda: iCloud sync] <--> I[contacts.icloud.com]
   L & LD & LG & LI <--> DB[(DynamoDB)]
   EB2[EventBridge Scheduler, demo only, after a change] --> R[Lambda: reset]
@@ -65,9 +65,9 @@ flowchart LR
 | Data | DynamoDB on demand, one table, a partition per user: cards, versions, the trash, drafts, groups, app passwords, sync state and log |
 | Photos | a private S3 bucket under `photos/<user>/`, served by CloudFront with signed cookies for that prefix only |
 | CardDAV | `lambda/carddav.py` on an HTTP API of its own (`dav_domain_name`): CloudFront does not pass `PROPFIND` and `REPORT` |
-| Google | `lambda/google_sync.py`, EventBridge every `google_sync_minutes` |
-| iCloud | `lambda/icloud_sync.py`, a CardDAV client of iCloud, EventBridge every `icloud_sync_minutes` |
-| Notifications | `lambda/notifications.py`, EventBridge every hour, mails through SES (production with `sender_address`) |
+| Google | `lambda/google_sync.py`, EventBridge Scheduler every `google_sync_minutes` |
+| iCloud | `lambda/icloud_sync.py`, a CardDAV client of iCloud, EventBridge Scheduler every `icloud_sync_minutes` |
+| Notifications | `lambda/notifications.py`, EventBridge Scheduler every hour, mails through SES (production with `sender_address`) |
 | Full export | `lambda/backup.py`, a function the API starts in the background; the archive goes to `exports/` of the photos bucket for a day |
 | Demo reset | `lambda/reset.py`, a one-off EventBridge Scheduler schedule that the first change makes |
 
@@ -98,7 +98,7 @@ Settings → Notifications chooses what a user hears about by mail, from the sam
   At 9:00 in the user's time zone (Settings → Display: chosen, or automatic, the browser's; kept in the table, `sk = SETTINGS`), one mail a day with every event that a rule makes due, each once; none on a day without events;
 - system notifications: the sync alerts above, on unless turned off.
 
-`notifications.tf` makes a function that EventBridge wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.
+`notifications.tf` makes a function that EventBridge Scheduler (`schedules.tf`) wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.
 
 The module makes `domain_name` an SES identity (`ses.tf`, unless `ses_identity = false`): Easy DKIM (three CNAMEs), a MAIL FROM domain `mail.<domain_name>` (MX and SPF) and DMARC, in the Route 53 zone. SES verifies the domain a few minutes after the apply. While the SES account of the region is in the sandbox, mails reach only the addresses verified in SES. The demo creates no SES identity and sends no mail: `demo = true` or an empty `sender_address` turns it off.
 
@@ -161,7 +161,7 @@ New to AWS? [`docs/`](docs/README.md) walks through every step with screenshots:
 ### What you need
 
 1. An S3 bucket for Terraform state (the S3 backend with the native lockfile, Terraform 1.10+).
-2. The GitHub OIDC provider in the AWS account and a role for this repository that trusts only jobs of the GitHub environment `demo`. Its permissions: everything named with the `name` prefix (`s3:*` on `arn:aws:s3:::contacts-serverless-*`, the table, functions, roles with `iam:PassRole`, log groups, SSM parameters, EventBridge rules), API Gateway, Cognito and CloudFront (their ids are generated), log delivery for API access logs, and the state objects under the state key prefix. The demo needs no ACM, Route 53 or SES; production adds them (SES for the identity of `domain_name` with `sender_address`).
+2. The GitHub OIDC provider in the AWS account and a role for this repository that trusts only jobs of the GitHub environment `demo`. Its permissions: everything named with the `name` prefix (`s3:*` on `arn:aws:s3:::contacts-serverless-*`, the table, functions, roles with `iam:PassRole`, log groups, SSM parameters, EventBridge rules, EventBridge Scheduler schedules and schedule groups), API Gateway, Cognito and CloudFront (their ids are generated), log delivery for API access logs, and the state objects under the state key prefix. The demo needs no ACM, Route 53 or SES; production adds them (SES for the identity of `domain_name` with `sender_address`).
 3. In the GitHub repository: the environment `demo`, and the variables `AWS_ROLE_ARN` (the role) and `TF_STATE_BUCKET` (the state bucket). There are no secrets. Optionally `ACCESS_LOGS_BUCKET`: the CI passes it as `access_logs_bucket`, and the CloudFront access logs of the site go there (see [Access logs](#access-logs)); the role then also needs log delivery in `us-east-1` (`logs:PutDeliverySource`, `PutDeliveryDestination`, `CreateDelivery` and their `Get`/`Delete`/`Describe` on names with the prefix) and `s3:GetBucketPolicy` on that bucket.
 
 ### GitHub Actions

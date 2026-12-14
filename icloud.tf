@@ -72,29 +72,3 @@ resource "aws_lambda_function_event_invoke_config" "icloud" {
   function_name          = aws_lambda_function.icloud[0].function_name
   maximum_retry_attempts = 0
 }
-
-resource "aws_cloudwatch_event_rule" "icloud" {
-  count = local.icloud ? 1 : 0
-
-  name                = "${local.name}-icloud"
-  description         = "Syncs the address books connected to iCloud Contacts."
-  schedule_expression = "rate(${var.icloud_sync_minutes} minutes)"
-}
-
-resource "aws_cloudwatch_event_target" "icloud" {
-  count = local.icloud ? 1 : 0
-
-  rule  = aws_cloudwatch_event_rule.icloud[0].name
-  arn   = aws_lambda_function.icloud[0].arn
-  input = jsonencode({ action = "tick" })
-}
-
-resource "aws_lambda_permission" "icloud" {
-  count = local.icloud ? 1 : 0
-
-  statement_id  = "AllowEventBridge"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.icloud[0].function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.icloud[0].arn
-}

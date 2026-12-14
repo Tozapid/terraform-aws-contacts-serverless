@@ -76,32 +76,6 @@ resource "aws_lambda_function_event_invoke_config" "google" {
   maximum_retry_attempts = 0
 }
 
-resource "aws_cloudwatch_event_rule" "google" {
-  count = local.google ? 1 : 0
-
-  name                = "${local.name}-google"
-  description         = "Syncs the address books connected to Google Contacts."
-  schedule_expression = "rate(${var.google_sync_minutes} minutes)"
-}
-
-resource "aws_cloudwatch_event_target" "google" {
-  count = local.google ? 1 : 0
-
-  rule  = aws_cloudwatch_event_rule.google[0].name
-  arn   = aws_lambda_function.google[0].arn
-  input = jsonencode({ action = "tick" })
-}
-
-resource "aws_lambda_permission" "google" {
-  count = local.google ? 1 : 0
-
-  statement_id  = "AllowEventBridge"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.google[0].function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.google[0].arn
-}
-
 # Google's redirect after the consent page; the API checks the state.
 resource "aws_apigatewayv2_route" "google_callback" {
   #checkov:skip=CKV_AWS_309:Google comes back without a Cognito token; the one-time state of the sign-in is checked instead.
