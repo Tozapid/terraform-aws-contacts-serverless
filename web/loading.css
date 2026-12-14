@@ -1,0 +1,29 @@
+/* The loading indicator (loading.js) and the first screen while the page
+   starts (index.html); the same file is in every *-serverless module and
+   uses the colours of the page. */
+
+/* The first screen: a spinner in the middle until app.js draws the page.
+   It shows after a moment, so a page that starts at once does not blink. */
+.page-loading { display: grid; place-items: center; min-height: 100vh; min-height: 100dvh; }
+.page-loading .net-spinner { width: 32px; height: 32px; border-width: 3px; animation: net-spin 0.8s linear infinite, net-appear 0.25s ease-out 0.4s both; }
+
+/* A bar along the top of the page while a request is under way. */
+.net-loading { position: fixed; top: 0; left: 0; right: 0; z-index: 2147483000; height: 3px; overflow: hidden; pointer-events: none; background: var(--accent-soft, rgb(79 70 229 / 15%)); animation: net-appear 0.2s ease-out both; }
+.net-loading::before { content: ""; position: absolute; top: 0; bottom: 0; left: 0; width: 40%; border-radius: 0 2px 2px 0; background: var(--accent, #4f46e5); animation: net-slide 1.1s ease-in-out infinite; }
+
+/* The note when it takes long: the server is waking up. */
+.net-loading-note { position: fixed; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); z-index: 2147483000; display: flex; align-items: center; gap: 10px; width: max-content; max-width: calc(100vw - 32px); box-sizing: border-box; padding: 10px 16px; border: 1px solid var(--line, rgb(127 127 127 / 25%)); border-radius: 999px; background: var(--surface, #fff); color: var(--ink, inherit); box-shadow: var(--shadow-lg, 0 12px 32px rgb(16 24 40 / 14%)); font: 14px/1.35 var(--sans, system-ui, sans-serif); pointer-events: none; transform: translateX(-50%); animation: net-rise 0.25s ease-out both; }
+
+.net-spinner { flex: none; width: 16px; height: 16px; box-sizing: border-box; border: 2px solid var(--line, rgb(127 127 127 / 30%)); border-top-color: var(--accent, #4f46e5); border-radius: 50%; animation: net-spin 0.8s linear infinite; }
+
+@keyframes net-spin { to { transform: rotate(360deg); } }
+@keyframes net-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@keyframes net-appear { from { opacity: 0; } to { opacity: 1; } }
+@keyframes net-rise { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translateX(-50%); } }
+@keyframes net-pulse { 50% { opacity: 0.35; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .net-loading::before { width: 100%; animation: net-pulse 1.6s ease-in-out infinite; }
+  .net-spinner, .page-loading .net-spinner { animation-duration: 2.4s; }
+  .net-loading-note { animation: net-appear 0.25s ease-out both; }
+}
