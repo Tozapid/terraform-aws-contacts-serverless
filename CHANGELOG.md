@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.2
+
+### Changed
+
+- The syncs with Google and iCloud and the hourly notifications run on schedules of EventBridge Scheduler (`schedules.tf`: the group `<name>`, the role `<name>-scheduler`) instead of scheduled EventBridge rules, which AWS now calls legacy. The next apply deletes the rules `<name>-google`, `<name>-icloud` and `<name>-notifications` and makes schedules of the same names; their times do not change. A deploy role needs `scheduler:*Schedule*` on `schedule/<name>*` and `schedule-group/<name>*` (see README).
+
 ## v0.9.1
 
 ### Security

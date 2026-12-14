@@ -68,28 +68,3 @@ resource "aws_lambda_function_event_invoke_config" "notifications" {
   function_name          = aws_lambda_function.notifications[0].function_name
   maximum_retry_attempts = 0
 }
-
-resource "aws_cloudwatch_event_rule" "notifications" {
-  count = local.alerts ? 1 : 0
-
-  name                = "${local.name}-notifications"
-  description         = "Mails the reminders that are due this hour."
-  schedule_expression = "cron(0 * * * ? *)"
-}
-
-resource "aws_cloudwatch_event_target" "notifications" {
-  count = local.alerts ? 1 : 0
-
-  rule = aws_cloudwatch_event_rule.notifications[0].name
-  arn  = aws_lambda_function.notifications[0].arn
-}
-
-resource "aws_lambda_permission" "notifications" {
-  count = local.alerts ? 1 : 0
-
-  statement_id  = "AllowEventBridge"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.notifications[0].function_name
-  principal     = "events.amazonaws.com"
-  source_arn    = aws_cloudwatch_event_rule.notifications[0].arn
-}
