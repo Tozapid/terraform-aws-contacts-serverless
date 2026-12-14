@@ -55,8 +55,8 @@ locals {
   # are a parameter of their own under the prefix.
   icloud_password_prefix = "/${local.name}/icloud"
   icloud_function        = "${local.name}-icloud"
-  # The full export (backup.tf).
-  backup_function = "${local.name}-backup"
+  # The full export (export.tf).
+  export_function = "${local.name}-export"
   # The reminders and other notifications by mail (notifications.tf).
   notifications_function = "${local.name}-notifications"
 

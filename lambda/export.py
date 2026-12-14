@@ -41,10 +41,10 @@ LINK_SECONDS = 3600
 
 
 def handler(event, context):
-    owner, backup_id = event.get("owner"), event.get("id")
-    if not owner or not backup_id:
+    owner, export_id = event.get("owner"), event.get("id")
+    if not owner or not export_id:
         return {"skipped": "no owner"}
-    return build(owner, backup_id)
+    return build(owner, export_id)
 
 
 # State ------------------------------------------------------------------------
@@ -66,16 +66,16 @@ def start(owner):
     current = state(owner)
     if current.get("status") == "running" and current.get("started", "") > iso(datetime.now(timezone.utc) - timedelta(minutes=20)):
         return public_state(current)
-    backup_id = os.urandom(8).hex()
-    item = {"id": backup_id, "status": "running", "started": contacts.now_iso()}
+    export_id = os.urandom(8).hex()
+    item = {"id": export_id, "status": "running", "started": contacts.now_iso()}
     save_state(owner, item)
-    name = os.environ.get("BACKUP_FUNCTION", "")
+    name = os.environ.get("EXPORT_FUNCTION", "")
     if name:
         contacts.lambda_client().invoke(FunctionName=name, InvocationType="Event",
-                                        Payload=json.dumps({"owner": owner, "id": backup_id}).encode())
+                                        Payload=json.dumps({"owner": owner, "id": export_id}).encode())
     else:
         # Without the function (tests, a local run) the archive is built at once.
-        build(owner, backup_id)
+        build(owner, export_id)
     return public_state(state(owner))
 
 
@@ -104,24 +104,24 @@ def public_state(item):
 
 # The archive -------------------------------------------------------------------
 
-def build(owner, backup_id):
+def build(owner, export_id):
     try:
         path, counts = write_archive(owner)
         size = os.path.getsize(path)
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        key = f"exports/{contacts.user_key(owner)}/{backup_id}.zip"
+        key = f"exports/{contacts.user_key(owner)}/{export_id}.zip"
         contacts.s3().upload_file(path, contacts.env("PHOTOS_BUCKET"), key, ExtraArgs={"ContentType": "application/zip"})
         os.remove(path)
     except Exception as exc:
-        logger.exception("backup of %s failed", owner)
-        if state(owner).get("id") == backup_id:
-            save_state(owner, {"id": backup_id, "status": "error", "started": state(owner).get("started", ""),
+        logger.exception("export of %s failed", owner)
+        if state(owner).get("id") == export_id:
+            save_state(owner, {"id": export_id, "status": "error", "started": state(owner).get("started", ""),
                                "finished": contacts.now_iso(), "error": str(exc)[:300]})
         return {"error": str(exc)[:300]}
-    if state(owner).get("id") == backup_id:
+    if state(owner).get("id") == export_id:
         save_state(owner, {
-            "id": backup_id, "status": "done", "started": state(owner).get("started", ""), "finished": contacts.now_iso(),
-            "key": key, "name": f"contacts-backup-{stamp}.zip", "size": size, "counts": counts,
+            "id": export_id, "status": "done", "started": state(owner).get("started", ""), "finished": contacts.now_iso(),
+            "key": key, "name": f"contacts-export-{stamp}.zip", "size": size, "counts": counts,
         })
     return {"size": size, "counts": counts}
 

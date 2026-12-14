@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.10.0
+
+### Added
+
+- `site_backup`: backups of the whole site to a bucket of the module, `<name>-backups-<account>` (`site-backup.tf`, `lambda/site_backup.py`): the table, the Cognito users and groups, the files and the SSM parameters under `/<name>/`. Administrators set how often, when and how long to keep them in Settings → Backups, take one at once and delete one; each backup names the version of the module that made it; `scripts/restore_backup.py` puts a backup back (README, Backups). Off by default; the demo shows the section turned off.
+
+### Changed
+
+- The full export is named export instead of backup, so that backup means the backups of the site: `export.tf` (blocks `moved` keep the state), `lambda/export.py`, the function `<name>-export` and its log group, which the next apply makes anew in place of `<name>-backup`; `EXPORT_FUNCTION` instead of `BACKUP_FUNCTION`, the archive `contacts-export-<time>.zip`. The API (`/api/backup`) and the state (`sk = BACKUP`) stay.
+
 ## v0.9.2
 
 ### Changed
