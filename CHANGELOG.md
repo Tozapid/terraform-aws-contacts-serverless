@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.11.0
+
+### Added
+
+- A loading indicator (`web/loading.js`, `web/loading.css`, the same in every `*-serverless` module). A site nobody has opened for a while answers slowly, a cold start of the Lambda functions and Cognito, and the page looked stuck for those seconds: now a spinner holds the page until it starts, a bar runs along the top while a request to the API or to Cognito takes longer than 0.3 s, and after 2.5 s a note says the server is waking up (in the language of the page). A quick request shows nothing; with reduced motion the bar pulses instead of running.
+
 ## v0.10.0
 
 ### Added

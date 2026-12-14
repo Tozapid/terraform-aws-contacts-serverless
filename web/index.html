@@ -8,9 +8,10 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/backups.css">
+  <link rel="stylesheet" href="/loading.css">
 </head>
 <body>
-  <div id="root"></div>
+  <div id="root"><div class="page-loading"><span class="net-spinner"></span></div></div>
   <!-- What the app is, for visitors who are not signed in and for Google's
        review of the OAuth app. The page removes it after the sign-in. -->
   <section id="about" class="about" lang="en">
@@ -19,6 +20,7 @@
     <p>The address book syncs with the phones and computers of its owner: with iPhone, iPad, Mac, Thunderbird, Android and Outlook over CardDAV, with Google Contacts and with iCloud.</p>
   </section>
   <footer class="legal-foot"><a href="/privacy.html">Privacy Policy</a> · <a href="/terms.html">Terms of Service</a></footer>
+  <script src="/loading.js"></script>
   <script src="/config.js"></script>
   <script src="/i18n.js"></script>
   <script src="/fields.js"></script>
