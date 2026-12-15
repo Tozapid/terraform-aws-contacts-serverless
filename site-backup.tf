@@ -1,6 +1,7 @@
 # Backups of the whole site (var.site_backup): the table, the users, the files and
-# the SSM parameters under /<name>/ go to a bucket of their own, on a
-# schedule that the administrators set on the page (Settings → Backups).
+# the SSM parameters under /<name>/ go to a bucket of their own, each backup
+# one full archive <name>-<version>-<date>.tar.gz, on a schedule that the
+# administrators set on the page (Settings → Backups).
 # The function is lambda/site_backup.py, the same in every *-serverless
 # module; what it backs up is in its environment. scripts/restore_backup.py
 # puts a backup back.
@@ -22,7 +23,7 @@ resource "aws_s3_bucket" "site_backup" {
   #checkov:skip=CKV_AWS_145:The AWS managed key aws/s3 encrypts the backups; a customer managed key would add a monthly charge.
   #checkov:skip=CKV2_AWS_62:Only the backup function writes here. Event notifications are not needed.
   #checkov:skip=CKV_AWS_18:Only the backup function reads and writes here; CloudTrail has its calls.
-  #checkov:skip=CKV_AWS_21:Every backup is a new set of objects; the function deletes them by the retention the administrators set.
+  #checkov:skip=CKV_AWS_21:Every backup is a new archive; the function deletes them by the retention the administrators set.
   #checkov:skip=CKV2_AWS_61:The retention is a setting of the page, applied by the function after each backup.
   count = local.site_backup ? 1 : 0
 
@@ -167,7 +168,7 @@ data "aws_iam_policy_document" "site_backup" {
 
     content {
       sid       = "ReadTheFiles"
-      actions   = ["s3:GetObject", "s3:GetObjectTagging"]
+      actions   = ["s3:GetObject"]
       resources = [for name in values(local.site_backup_files) : "arn:aws:s3:::${name}/*"]
     }
   }
@@ -178,9 +179,10 @@ data "aws_iam_policy_document" "site_backup" {
     resources = [aws_s3_bucket.site_backup[0].arn]
   }
 
+  # The archive goes up in parts; a failed backup drops its unfinished upload.
   statement {
     sid       = "WriteTheBackups"
-    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:PutObjectTagging"]
+    actions   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
     resources = ["${aws_s3_bucket.site_backup[0].arn}/*"]
   }
 
@@ -243,7 +245,7 @@ resource "aws_lambda_function" "site_backup" {
   memory_size   = 512
   # A big backup goes on in a new invocation before this runs out.
   timeout = 900
-  # /tmp holds the table while it is compressed.
+  # /tmp holds the table and the next part of the archive.
   ephemeral_storage {
     size = 2048
   }
@@ -255,6 +257,7 @@ resource "aws_lambda_function" "site_backup" {
     variables = {
       PYTHON_LAZY_IMPORTS = local.python_lazy_imports
       BACKUP_BUCKET       = aws_s3_bucket.site_backup[0].id
+      SITE_NAME           = local.name
       TABLE_NAME          = aws_dynamodb_table.main.name
       USER_POOL_ID        = aws_cognito_user_pool.main.id
       FILE_BUCKETS        = jsonencode(local.site_backup_files)

@@ -198,22 +198,25 @@ With `site_backup = true` (production; the demo shows the section turned off) th
 
 - the DynamoDB table, every item as DynamoDB JSON;
 - the Cognito users with their attributes, groups and two-factor state, and the groups (Cognito gives no passwords and no authenticator secrets);
-- the users' files (the photos and the export archives (`photos/`, `exports/`, as `photos`)): a file is copied only when no earlier backup has the same content under the same key, so a backup holds only what is new;
+- the users' files (the photos and the export archives (`photos/`, `exports/`, as `photos`)) with their content type and metadata;
 - the SSM parameters under `/<name>/`, those of the module and those put by hand, with their SecureString values.
 
-The function `<name>-site-backup` (`lambda/site_backup.py`, the same in every module of this family) runs on the EventBridge Scheduler schedule `<name>-site-backup`, every day at 03:00 UTC at first. Administrators change it in Settings → Backups: on or off, every few hours, every day, every week or every month, the time and the time zone, how many days to keep the backups and how many of the newest to keep whatever their age. The function rewrites the schedule, and Terraform leaves its time alone. After each backup it deletes the old ones and the file copies no backup lists any more. The section lists the backups with their state and size, takes one at once ("Back up now") and deletes one.
+Every backup is full: one archive, `backups/<name>-<version>-<id>.tar.gz` (the id is the UTC time it started, such as `20261215T030000Z`), with `table.jsonl`, `users.json`, `ssm.json`, the files under `files/<name>/` and `manifest.json`. It does not depend on any other backup: any one can be deleted or put back alone. Settings → Backups downloads it, and `tar -xzf` opens it. The state of each backup is in `state/<id>.json`; a long one goes up in parts over several invocations of the function. The incremental backups of the earlier versions (`backups/<id>/` and `blobs/`) are deleted after the first full one.
 
-Each backup names the version of the module it was made by (the column Version of the section, `version` in `manifest.json`): put it back into that version or a newer one, whose code reads the older records. A backup is put back by hand with [`scripts/restore_backup.py`](scripts/restore_backup.py) (Python 3 with boto3, the credentials of an administrator of the account). It restores only what it is told to:
+The function `<name>-site-backup` (`lambda/site_backup.py`, the same in every module of this family) runs on the EventBridge Scheduler schedule `<name>-site-backup`, every day at 03:00 UTC at first. Administrators change it in Settings → Backups: on or off, every few hours, every day, every week or every month, the time and the time zone, and how many backups to keep: the newest of each of the last days, weeks and months that have one (3, 3 and 3 at first, about three months back), and with backups every few hours of the last hours too; only periods no shorter than the backups count, so backups every week keep weeks and months, every month months. The function rewrites the schedule, and Terraform leaves its time alone. After each backup it deletes those no rule keeps (one backup often counts as a day, a week and a month at once), and a failed one once a newer backup is done or after 7 days. The section lists the backups with their state and size, takes one at once ("Back up now"), downloads one and deletes one.
+
+Each backup names the version of the module it was made by (the column Version of the section, `version` in `manifest.json`): put it back into that version or a newer one, whose code reads the older records. A backup is put back by hand, from the bucket or from a downloaded archive, with [`scripts/restore_backup.py`](scripts/restore_backup.py) (Python 3 with boto3, the credentials of an administrator of the account). It restores only what it is told to:
 
 ```bash
 scripts/restore_backup.py --bucket <name>-backups-<account> --list
 scripts/restore_backup.py --bucket <name>-backups-<account> --backup latest --dry-run \
   --table <name> --wipe --files photos=<name>-photos-<account> --ssm --pool <user pool id>
+scripts/restore_backup.py --archive <name>-<version>-<id>.tar.gz --dry-run --table <name>
 ```
 
-`--table` writes the items over those of the same key (`--wipe` first deletes those the backup does not have), `--files` copies back the files whose content differs, `--ssm` overwrites the parameters, `--pool` makes the users and groups that are missing (Cognito mails them a temporary password; `--suppress-invitations` does not) and leaves existing users alone. A restored user signs in with a new password and pairs the authenticator again.
+`--table` writes the items over those of the same key (`--wipe` first deletes those the backup does not have), `--files` copies back the files whose content differs, with their content type, `--ssm` overwrites the parameters, `--pool` makes the users and groups that are missing (Cognito mails them a temporary password; `--suppress-invitations` does not) and leaves existing users alone. A restored user signs in with a new password and pairs the authenticator again.
 
-The bucket costs what it stores: the table and the users are kilobytes to megabytes, the files are stored once. A daily backup is a few seconds of Lambda.
+The bucket costs what it stores: the table and the users are kilobytes to megabytes, and every backup holds the files again, so they count once for each backup kept. A daily backup is a few seconds of Lambda.
 
 ## Access logs
 

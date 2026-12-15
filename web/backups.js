@@ -13,7 +13,7 @@
   const TEXT = {
     en: {
       title: "Backups",
-      intro: "The whole site is copied to its own S3 bucket: the database, the users and their groups, the users' files and the secret parameters. Files that did not change are not copied again.",
+      intro: "The whole site is copied to its own S3 bucket: the database, the users and their groups, the users' files and the secret parameters. Each backup is full: one archive, <name>-<version>-<date>.tar.gz, that holds everything and can be downloaded.",
       demo: "Backups are off in the demo: the site_backup variable of the module turns them on in production. This is how the settings look there.",
       bucket: "Bucket",
       contents: "What is saved",
@@ -33,9 +33,16 @@
       day: "Day of the month",
       time: "Time",
       timezone: "Time zone",
-      retention: "Keep, days",
-      keepMin: "Keep at least, backups",
-      keepHint: "Older backups are deleted after each new one; the newest finished ones stay whatever their age.",
+      keepHourly: "Keep, hours",
+      keepDaily: "Keep, days",
+      keepWeekly: "Keep, weeks",
+      keepMonthly: "Keep, months",
+      keepHint: "After each backup the newest of each of the last periods stays, the rest is deleted; one backup can count as a day, a week and a month at once, and a period without a backup does not count. Only periods no shorter than the backups are offered.",
+      keptAs: "Kept as",
+      kept_hourly: "hour",
+      kept_daily: "day",
+      kept_weekly: "week",
+      kept_monthly: "month",
       save: "Save",
       saved: "Saved",
       now: "Back up now",
@@ -52,12 +59,13 @@
       failed: "failed",
       runningState: "under way",
       broken: "broken",
-      size: "New data",
+      size: "Size",
       version: "Version",
       siteVersion: "Site version",
       items: "Records",
       people: "Users",
       fileCount: "Files",
+      download: "Download",
       remove: "Delete",
       confirmRemove: "Delete the backup of {when}?",
       removed: "Deleted",
@@ -69,7 +77,7 @@
     },
     ru: {
       title: "Бекапы",
-      intro: "Весь сайт копируется в его собственный бакет S3: база данных, пользователи и их группы, файлы пользователей и секретные параметры. Файлы, которые не менялись, повторно не копируются.",
+      intro: "Весь сайт копируется в его собственный бакет S3: база данных, пользователи и их группы, файлы пользователей и секретные параметры. Каждый бекап полный: один архив <имя>-<версия>-<дата>.tar.gz со всем содержимым, его можно скачать.",
       demo: "В демо бекапы выключены: на проде их включает переменная site_backup модуля. Так там выглядят настройки.",
       bucket: "Бакет",
       contents: "Что сохраняется",
@@ -89,9 +97,16 @@
       day: "День месяца",
       time: "Время",
       timezone: "Часовой пояс",
-      retention: "Хранить, дней",
-      keepMin: "Оставлять не меньше, бекапов",
-      keepHint: "Старые бекапы удаляются после каждого нового; самые свежие завершённые остаются при любом возрасте.",
+      keepHourly: "Хранить, часов",
+      keepDaily: "Хранить, дней",
+      keepWeekly: "Хранить, недель",
+      keepMonthly: "Хранить, месяцев",
+      keepHint: "После каждого бекапа остаётся самый свежий бекап каждого из последних периодов, остальные удаляются; один бекап может считаться сразу днём, неделей и месяцем, а период без бекапа не считается. Доступны только периоды не короче частоты бекапов.",
+      keptAs: "Хранится как",
+      kept_hourly: "час",
+      kept_daily: "день",
+      kept_weekly: "неделя",
+      kept_monthly: "месяц",
       save: "Сохранить",
       saved: "Сохранено",
       now: "Сделать бекап сейчас",
@@ -108,12 +123,13 @@
       failed: "ошибка",
       runningState: "идёт",
       broken: "повреждён",
-      size: "Новых данных",
+      size: "Размер",
       version: "Версия",
       siteVersion: "Версия сайта",
       items: "Записей",
       people: "Пользователей",
       fileCount: "Файлов",
+      download: "Скачать",
       remove: "Удалить",
       confirmRemove: "Удалить бекап от {when}?",
       removed: "Удалено",
@@ -125,7 +141,7 @@
     },
     fr: {
       title: "Sauvegardes",
-      intro: "Tout le site est copié dans son propre bucket S3 : la base de données, les utilisateurs et leurs groupes, les fichiers des utilisateurs et les paramètres secrets. Les fichiers inchangés ne sont pas recopiés.",
+      intro: "Tout le site est copié dans son propre bucket S3 : la base de données, les utilisateurs et leurs groupes, les fichiers des utilisateurs et les paramètres secrets. Chaque sauvegarde est complète : une seule archive, <nom>-<version>-<date>.tar.gz, qui contient tout et peut être téléchargée.",
       demo: "Les sauvegardes sont désactivées dans la démo : la variable site_backup du module les active en production. Voici à quoi y ressemblent les réglages.",
       bucket: "Bucket",
       contents: "Ce qui est sauvegardé",
@@ -145,9 +161,16 @@
       day: "Jour du mois",
       time: "Heure",
       timezone: "Fuseau horaire",
-      retention: "Conserver, jours",
-      keepMin: "Garder au moins, sauvegardes",
-      keepHint: "Les anciennes sauvegardes sont supprimées après chaque nouvelle ; les plus récentes terminées restent quel que soit leur âge.",
+      keepHourly: "Garder, heures",
+      keepDaily: "Garder, jours",
+      keepWeekly: "Garder, semaines",
+      keepMonthly: "Garder, mois",
+      keepHint: "Après chaque sauvegarde, la plus récente de chacune des dernières périodes reste, le reste est supprimé ; une sauvegarde peut compter à la fois pour un jour, une semaine et un mois, et une période sans sauvegarde ne compte pas. Seules les périodes au moins aussi longues que la fréquence sont proposées.",
+      keptAs: "Gardée comme",
+      kept_hourly: "heure",
+      kept_daily: "jour",
+      kept_weekly: "semaine",
+      kept_monthly: "mois",
       save: "Enregistrer",
       saved: "Enregistré",
       now: "Sauvegarder maintenant",
@@ -164,12 +187,13 @@
       failed: "échec",
       runningState: "en cours",
       broken: "endommagée",
-      size: "Nouvelles données",
+      size: "Taille",
       version: "Version",
       siteVersion: "Version du site",
       items: "Enregistrements",
       people: "Utilisateurs",
       fileCount: "Fichiers",
+      download: "Télécharger",
       remove: "Supprimer",
       confirmRemove: "Supprimer la sauvegarde du {when} ?",
       removed: "Supprimée",
@@ -181,7 +205,7 @@
     },
     it: {
       title: "Backup",
-      intro: "L'intero sito viene copiato nel suo bucket S3: il database, gli utenti e i loro gruppi, i file degli utenti e i parametri segreti. I file non modificati non vengono ricopiati.",
+      intro: "L'intero sito viene copiato nel suo bucket S3: il database, gli utenti e i loro gruppi, i file degli utenti e i parametri segreti. Ogni backup è completo: un solo archivio, <nome>-<versione>-<data>.tar.gz, che contiene tutto e si può scaricare.",
       demo: "Nella demo i backup sono disattivati: in produzione li attiva la variabile site_backup del modulo. Ecco come appaiono lì le impostazioni.",
       bucket: "Bucket",
       contents: "Cosa viene salvato",
@@ -201,9 +225,16 @@
       day: "Giorno del mese",
       time: "Ora",
       timezone: "Fuso orario",
-      retention: "Conserva, giorni",
-      keepMin: "Tieni almeno, backup",
-      keepHint: "I backup vecchi vengono eliminati dopo ogni nuovo; i più recenti completati restano qualunque sia la loro età.",
+      keepHourly: "Tieni, ore",
+      keepDaily: "Tieni, giorni",
+      keepWeekly: "Tieni, settimane",
+      keepMonthly: "Tieni, mesi",
+      keepHint: "Dopo ogni backup resta il più recente di ciascuno degli ultimi periodi, il resto viene eliminato; un backup può contare insieme come giorno, settimana e mese, e un periodo senza backup non conta. Sono offerti solo i periodi non più brevi della frequenza.",
+      keptAs: "Tenuto come",
+      kept_hourly: "ora",
+      kept_daily: "giorno",
+      kept_weekly: "settimana",
+      kept_monthly: "mese",
       save: "Salva",
       saved: "Salvato",
       now: "Esegui il backup ora",
@@ -220,12 +251,13 @@
       failed: "errore",
       runningState: "in corso",
       broken: "danneggiato",
-      size: "Dati nuovi",
+      size: "Dimensione",
       version: "Versione",
       siteVersion: "Versione del sito",
       items: "Record",
       people: "Utenti",
       fileCount: "File",
+      download: "Scarica",
       remove: "Elimina",
       confirmRemove: "Eliminare il backup del {when}?",
       removed: "Eliminato",
@@ -238,7 +270,7 @@
   };
   const WEEKDAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
   const HOURS = [1, 2, 3, 4, 6, 8, 12];
-  const DEFAULTS = { enabled: true, frequency: "daily", hours: 6, time: "03:00", weekday: "SUN", day: 1, timezone: "UTC", retention_days: 30, keep_min: 3 };
+  const DEFAULTS = { enabled: true, frequency: "daily", hours: 6, time: "03:00", weekday: "SUN", day: 1, timezone: "UTC", keep_hourly: 3, keep_daily: 3, keep_weekly: 3, keep_monthly: 3 };
 
   function node(tag, attrs, children) {
     const item = document.createElement(tag);
@@ -324,13 +356,27 @@
       const listId = "site-backups-zones";
       const timezone = node("input", { type: "text", list: listId, value: settings.timezone, required: true, disabled, autocomplete: "off", spellcheck: "false" });
       const datalist = node("datalist", { id: listId }, ["UTC", ...zones].map((zone) => node("option", { value: zone })));
-      const retention = node("input", { type: "number", min: "1", max: "3650", value: String(settings.retention_days), required: true, disabled });
-      const keepMin = node("input", { type: "number", min: "0", max: "100", value: String(settings.keep_min), required: true, disabled });
+      // How many of the newest of each hour, day, week and month to keep.
+      const keepInput = (key) => node("input", { type: "number", min: "0", max: "100", value: String(settings[key] ?? DEFAULTS[key]), required: true, disabled });
+      const keepHourly = keepInput("keep_hourly");
+      const keepDaily = keepInput("keep_daily");
+      const keepWeekly = keepInput("keep_weekly");
+      const keepMonthly = keepInput("keep_monthly");
+      const keepFields = {
+        hourly: field(t("keepHourly"), keepHourly),
+        daily: field(t("keepDaily"), keepDaily),
+        weekly: field(t("keepWeekly"), keepWeekly),
+        monthly: field(t("keepMonthly"), keepMonthly),
+      };
       const hoursField = field(t("hours"), hours);
       const weekdayField = field(t("weekday"), weekday);
       const dayField = field(t("day"), day);
       const shown = () => {
         hoursField.hidden = frequency.value !== "hourly";
+        // Only the periods no shorter than the backups: every month keeps
+        // months, every week weeks and months, and so on.
+        const order = ["hourly", "daily", "weekly", "monthly"];
+        for (const kind of order) keepFields[kind].hidden = order.indexOf(kind) < order.indexOf(frequency.value);
         weekdayField.hidden = frequency.value !== "weekly";
         dayField.hidden = frequency.value !== "monthly";
       };
@@ -352,8 +398,10 @@
               day: Number(day.value),
               time: time.value,
               timezone: timezone.value.trim(),
-              retention_days: Number(retention.value),
-              keep_min: Number(keepMin.value),
+              keep_hourly: Number(keepHourly.value),
+              keep_daily: Number(keepDaily.value),
+              keep_weekly: Number(keepWeekly.value),
+              keep_monthly: Number(keepMonthly.value),
             });
             say(t("saved"));
           } catch (error) {
@@ -370,8 +418,13 @@
           dayField,
           field(t("time"), time),
           field(t("timezone"), timezone),
-          field(t("retention"), retention),
-          field(t("keepMin"), keepMin),
+        ]),
+        // The retention on a row of its own.
+        node("div", { class: "site-backups-grid" }, [
+          keepFields.hourly,
+          keepFields.daily,
+          keepFields.weekly,
+          keepFields.monthly,
         ]),
         datalist,
         node("p", { class: "muted small" }, t("keepHint")),
@@ -386,18 +439,45 @@
         const label = { done: t("done"), failed: t("failed"), running: t("runningState") }[status] || t("broken");
         return node("span", { class: "badge " + kind }, label);
       };
-      return node("div", { class: "table-wrap" }, node("table", { class: "site-backups-table" }, [
-        node("thead", {}, node("tr", {}, [t("when"), t("version"), t("trigger"), t("status"), t("items"), t("people"), t("fileCount"), t("size"), ""].map((head) => node("th", {}, head)))),
-        node("tbody", {}, items.map((item) => node("tr", {}, [
-          node("td", {}, when(item.started)),
-          node("td", {}, item.version || "—"),
-          node("td", {}, item.trigger === "manual" ? t("manual") : item.trigger === "scheduled" ? t("scheduled") : ""),
-          node("td", { title: item.error || "" }, [badge(item.status)]),
-          node("td", { class: "num" }, count(item.counts && item.counts.table)),
-          node("td", { class: "num" }, count(item.counts && item.counts.users)),
-          node("td", { class: "num" }, count(item.counts && item.counts.files)),
-          node("td", { class: "num" }, size(item.bytes)),
-          node("td", {}, item.id === running ? "" : node("button", {
+      // One card a backup, in two lines: when and how, then what it holds;
+      // the buttons on the right, under the card on a narrow screen.
+      const fact = (label, value) => node("span", {}, [label + ": ", node("strong", {}, value)]);
+      return node("ul", { class: "site-backups-list" }, items.map((item) => node("li", { class: "site-backups-item" }, [
+        node("div", { class: "site-backups-head" }, [
+          node("strong", { title: item.archive || "" }, when(item.started) || item.id),
+          badge(item.status),
+          node("span", { class: "muted small" }, [item.version || "", item.trigger === "manual" ? t("manual") : item.trigger === "scheduled" ? t("scheduled") : ""].filter(Boolean).join(" · ")),
+        ]),
+        item.status === "done" ? node("div", { class: "site-backups-facts muted small" }, [
+          fact(t("items"), count(item.counts && item.counts.table)),
+          fact(t("people"), count(item.counts && item.counts.users)),
+          item.counts && item.counts.files !== undefined ? fact(t("fileCount"), count(item.counts.files)) : null,
+          fact(t("size"), size(item.bytes)),
+          item.keep && item.keep.length ? fact(t("keptAs"), item.keep.map((kind) => t("kept_" + kind)).join(", ")) : null,
+        ]) : item.error ? node("div", { class: "site-backups-facts muted small" }, item.error) : null,
+        node("div", { class: "site-backups-buttons" }, [
+          item.status !== "done" ? null : node("button", {
+            type: "button",
+            class: "ghost",
+            title: item.archive || "",
+            onclick: async (event) => {
+              const button = event.currentTarget;
+              button.disabled = true;
+              try {
+                // A link to S3 for an hour: the browser downloads the archive itself.
+                const link = await call("GET", "/" + item.id + "/download");
+                const anchor = node("a", { href: link.url, download: link.name });
+                document.body.append(anchor);
+                anchor.click();
+                anchor.remove();
+              } catch (error) {
+                say(error.message, true);
+              } finally {
+                button.disabled = false;
+              }
+            },
+          }, t("download")),
+          item.id === running ? null : node("button", {
             type: "button",
             class: "ghost",
             onclick: async (event) => {
@@ -411,9 +491,9 @@
                 say(error.message, true);
               }
             },
-          }, t("remove"))),
-        ]))),
-      ]));
+          }, t("remove")),
+        ]),
+      ])));
     }
 
     function draw(data, disabled) {

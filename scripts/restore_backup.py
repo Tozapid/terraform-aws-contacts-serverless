@@ -15,7 +15,11 @@ read the backup bucket and write what is restored).
   restore_backup.py --bucket ... --backup 20261214T030000Z \\
       --table <table> --files files=<files bucket> --ssm --pool <user pool id>
 
-Each backup names the version of the module it was made by: put it back
+  # an archive downloaded before (Settings → Backups → Download)
+  restore_backup.py --archive <name>-<version>-<id>.tar.gz --table <table>
+
+Each backup is one archive, <name>-<version>-<id>.tar.gz, that holds the
+whole site; it names the version of the module it was made by: put it back
 into that version, or a newer one, whose code reads the older records.
 
 Only what is named is restored. The table and the files are written over
@@ -28,49 +32,64 @@ those users set them again.
 """
 
 import argparse
-import gzip
+import hashlib
 import json
 import re
 import sys
+import tarfile
+import tempfile
 
 import boto3
 from botocore.exceptions import ClientError
 
-
-def read(s3, bucket, key):
-    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
-    if key.endswith(".gz"):
-        body = gzip.decompress(body)
-    return body
+PAX = "SITEBACKUP."
+KEPT_HEADERS = ("ContentType", "CacheControl", "ContentDisposition", "ContentEncoding", "ContentLanguage")
 
 
-def backups(s3, bucket):
-    ids = set()
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="backups/", Delimiter="/"):
-        for prefix in page.get("CommonPrefixes", []):
-            ids.add(prefix["Prefix"].split("/")[1])
-    return sorted(ids, reverse=True)
-
-
-def manifest(s3, bucket, backup_id):
-    return json.loads(read(s3, bucket, "backups/%s/manifest.json" % backup_id))
+def states(s3, bucket):
+    """The state of every backup in the bucket, newest first."""
+    found = []
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix="state/"):
+        for item in page.get("Contents", []):
+            if re.fullmatch(r"state/\d{8}T\d{6}Z\.json", item["Key"]):
+                found.append(item["Key"])
+    return [json.loads(s3.get_object(Bucket=bucket, Key=key)["Body"].read()) for key in sorted(found, reverse=True)]
 
 
 def show(s3, bucket):
-    for backup_id in backups(s3, bucket):
-        try:
-            item = manifest(s3, bucket, backup_id)
-        except ClientError:
-            print(backup_id, "no manifest")
-            continue
+    for item in states(s3, bucket):
         counts = ", ".join("%s %s" % pair for pair in sorted(item.get("counts", {}).items()))
-        print(backup_id, item.get("status"), item.get("version") or "?", item.get("trigger") or "", counts, item.get("error") or "")
+        name = (item.get("archive") or "").rsplit("/", 1)[-1]
+        print(item["id"], item.get("status"), item.get("version") or "?", item.get("trigger") or "", name, counts, item.get("error") or "")
 
 
-def restore_table(session, s3, bucket, backup_id, table, wipe, dry):
+class Backup:
+    """The members of one archive, read from a local copy."""
+
+    def __init__(self, path):
+        self.tar = tarfile.open(path, mode="r:gz")
+        self.members = self.tar.getmembers()
+        self.names = {member.name: member for member in self.members}
+        self.manifest = json.loads(self.read("manifest.json"))
+
+    def read(self, name):
+        if name not in self.names:
+            raise SystemExit("the archive has no %s" % name)
+        return self.tar.extractfile(self.names[name]).read()
+
+    def files(self):
+        """(name, key, member) of each file of the buckets."""
+        for member in self.members:
+            if member.isfile() and member.name.startswith("files/"):
+                pax = member.pax_headers
+                name = pax.get(PAX + "bucket") or member.name.split("/")[1]
+                key = pax.get(PAX + "key") or member.name.split("/", 2)[2]
+                yield name, key, member
+
+
+def restore_table(session, backup, table, wipe, dry):
     dynamodb = session.client("dynamodb")
-    lines = read(s3, bucket, "backups/%s/table.jsonl.gz" % backup_id).decode().splitlines()
-    items = [json.loads(line) for line in lines if line]
+    items = [json.loads(line) for line in backup.read("table.jsonl").decode().splitlines() if line]
     key_names = [part["AttributeName"] for part in dynamodb.describe_table(TableName=table)["Table"]["KeySchema"]]
     print("table %s: %d items" % (table, len(items)))
     if wipe:
@@ -95,42 +114,45 @@ def write(dynamodb, table, requests):
             pending = dynamodb.batch_write_item(RequestItems=pending).get("UnprocessedItems") or {}
 
 
-def restore_files(s3, bucket, backup_id, targets, dry):
-    keys = sorted(key for key in list_keys(s3, bucket, "backups/%s/" % backup_id) if re.search(r"/files-\d+\.jsonl\.gz$", key))
-    for key in keys:
-        for item in json.loads(read(s3, bucket, key)):
-            target = targets.get(item["b"])
-            if not target:
-                continue
+def restore_files(s3, backup, targets, dry):
+    for name, key, member in backup.files():
+        target = targets.get(name)
+        if not target:
+            continue
+        with tempfile.TemporaryFile() as content:
+            digest = hashlib.md5()
+            source = backup.tar.extractfile(member)
+            for chunk in iter(lambda: source.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+                content.write(chunk)
             try:
-                same = s3.head_object(Bucket=target, Key=item["k"])["ETag"].strip('"') == item["e"]
+                same = s3.head_object(Bucket=target, Key=key)["ETag"].strip('"') == digest.hexdigest()
             except ClientError:
                 same = False
             if same:
                 continue
-            print("file %s/%s%s" % (target, item["k"], " (dry run)" if dry else ""))
-            if not dry:
-                s3.copy({"Bucket": bucket, "Key": "blobs/%s/%s/%s" % (item["b"], item["e"], item["k"])}, target, item["k"])
+            print("file %s/%s%s" % (target, key, " (dry run)" if dry else ""))
+            if dry:
+                continue
+            pax = member.pax_headers
+            extra = {header: pax[PAX + header] for header in KEPT_HEADERS if pax.get(PAX + header)}
+            if pax.get(PAX + "Metadata"):
+                extra["Metadata"] = json.loads(pax[PAX + "Metadata"])
+            content.seek(0)
+            s3.upload_fileobj(content, target, key, ExtraArgs=extra)
 
 
-def list_keys(s3, bucket, prefix):
-    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
-        for item in page.get("Contents", []):
-            yield item["Key"]
-
-
-def restore_parameters(session, s3, bucket, backup_id, dry):
+def restore_parameters(session, backup, dry):
     ssm = session.client("ssm")
-    data = json.loads(read(s3, bucket, "backups/%s/ssm.json.gz" % backup_id))
-    for item in data["parameters"]:
+    for item in json.loads(backup.read("ssm.json"))["parameters"]:
         print("parameter %s%s" % (item["Name"], " (dry run)" if dry else ""))
         if not dry:
             ssm.put_parameter(Name=item["Name"], Type=item["Type"], Value=item["Value"], Overwrite=True)
 
 
-def restore_users(session, s3, bucket, backup_id, pool, suppress, dry):
+def restore_users(session, backup, pool, suppress, dry):
     cognito = session.client("cognito-idp")
-    data = json.loads(read(s3, bucket, "backups/%s/users.json.gz" % backup_id))
+    data = json.loads(backup.read("users.json"))
     existing_groups = set()
     for page in cognito.get_paginator("list_groups").paginate(UserPoolId=pool):
         existing_groups |= {group["GroupName"] for group in page.get("Groups", [])}
@@ -164,13 +186,32 @@ def restore_users(session, s3, bucket, backup_id, pool, suppress, dry):
             cognito.admin_disable_user(UserPoolId=pool, Username=created)
 
 
+def download(s3, bucket, wanted, parser, into):
+    """The archive of the backup wanted (an id or latest), into a file."""
+    found = states(s3, bucket)
+    if wanted == "latest":
+        found = [item for item in found if item.get("status") == "done"][:1]
+        if not found:
+            parser.error("no finished backup in %s" % bucket)
+    else:
+        found = [item for item in found if item["id"] == wanted]
+        if not found:
+            parser.error("no backup %s in %s" % (wanted, bucket))
+    if found[0].get("status") != "done":
+        parser.error("backup %s is %s, not done" % (found[0]["id"], found[0].get("status")))
+    print("downloading %s" % found[0]["archive"])
+    s3.download_fileobj(bucket, found[0]["archive"], into)
+    into.flush()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--bucket", required=True, help="the backup bucket")
+    parser.add_argument("--bucket", help="the backup bucket")
     parser.add_argument("--region", help="its region; the default of the AWS profile otherwise")
     parser.add_argument("--profile", help="the AWS profile")
     parser.add_argument("--list", action="store_true", help="list the backups and stop")
-    parser.add_argument("--backup", help="the id of the backup, or latest")
+    parser.add_argument("--backup", help="the id of the backup in --bucket, or latest")
+    parser.add_argument("--archive", help="an archive on this computer, in place of --bucket and --backup")
     parser.add_argument("--table", help="restore the items into this DynamoDB table")
     parser.add_argument("--wipe", action="store_true", help="with --table: first delete the items the backup does not have")
     parser.add_argument("--files", action="append", default=[], metavar="NAME=BUCKET", help="restore the files of NAME into BUCKET; repeat for each")
@@ -183,31 +224,32 @@ def main(argv=None):
     session = boto3.Session(profile_name=args.profile, region_name=args.region)
     s3 = session.client("s3")
     if args.list:
+        if not args.bucket:
+            parser.error("--list needs --bucket")
         show(s3, args.bucket)
         return 0
-    if not args.backup:
-        parser.error("--backup is needed (or --list)")
-    backup_id = args.backup
-    if backup_id == "latest":
-        done = [item for item in backups(s3, args.bucket) if manifest(s3, args.bucket, item).get("status") == "done"]
-        if not done:
-            parser.error("no finished backup in %s" % args.bucket)
-        backup_id = done[0]
-    info = manifest(s3, args.bucket, backup_id)
-    if info.get("status") != "done":
-        parser.error("backup %s is %s, not done" % (backup_id, info.get("status")))
-    print("backup %s of version %s, started %s" % (backup_id, info.get("version") or "?", info.get("started")))
     targets = dict(item.split("=", 1) for item in args.files)
     if not (args.table or targets or args.ssm or args.pool):
         parser.error("name what to restore: --table, --files, --ssm, --pool")
-    if args.table:
-        restore_table(session, s3, args.bucket, backup_id, args.table, args.wipe, args.dry_run)
-    if targets:
-        restore_files(s3, args.bucket, backup_id, targets, args.dry_run)
-    if args.ssm:
-        restore_parameters(session, s3, args.bucket, backup_id, args.dry_run)
-    if args.pool:
-        restore_users(session, s3, args.bucket, backup_id, args.pool, args.suppress_invitations, args.dry_run)
+    with tempfile.NamedTemporaryFile(suffix=".tar.gz") as local:
+        if args.archive:
+            path = args.archive
+        elif args.bucket and args.backup:
+            download(s3, args.bucket, args.backup, parser, local)
+            path = local.name
+        else:
+            parser.error("--bucket with --backup, or --archive (or --list)")
+        backup = Backup(path)
+        info = backup.manifest
+        print("backup %s of %s, version %s, started %s" % (info.get("id"), info.get("name") or "?", info.get("version") or "?", info.get("started")))
+        if args.table:
+            restore_table(session, backup, args.table, args.wipe, args.dry_run)
+        if targets:
+            restore_files(s3, backup, targets, args.dry_run)
+        if args.ssm:
+            restore_parameters(session, backup, args.dry_run)
+        if args.pool:
+            restore_users(session, backup, args.pool, args.suppress_invitations, args.dry_run)
     return 0
 
 

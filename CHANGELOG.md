@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.12.0
+
+### Changed
+
+- Every backup is full: one archive, `backups/<name>-<version>-<date>.tar.gz`, that holds the table, the users, the parameters and every file of the users (with its content type and metadata) and `manifest.json`, whatever the other backups hold. Before, a backup listed the files and stored only those no earlier backup had (`blobs/`), so its size showed only what was new and it looked worthless once the first was deleted. The archive goes up in parts (S3 multipart upload), over several invocations of the function for a big site; its state is in `state/<id>.json`. The column of the size in Settings → Backups is now the size of the archive.
+- `scripts/restore_backup.py` reads the archive, from the bucket (`--backup`) or a downloaded copy (`--archive`).
+- The function gets `SITE_NAME` for the name of the archive, and `s3:AbortMultipartUpload` on the backup bucket in place of the tagging permissions it no longer needs.
+- The first backup after the upgrade deletes the incremental backups of the earlier versions; nothing to do by hand. The bucket then holds one archive for each backup kept, the files included.
+- Settings → Backups lists the backups in two lines each, when and how, then what it holds and its size, with the buttons on the right (under it on a narrow screen), in place of a table too wide for the dialog.
+- Backups are kept grandfather-father-son: after each backup stays the newest of each of the last 3 days, 3 weeks and 3 months that have one (and, with backups every few hours, of the last 3 hours), the rest is deleted; only periods no shorter than the backups count (every week: weeks and months; every month: months). Settings → Backups sets the numbers, 0 to 100 each, and offers only those periods, and shows in the list what each backup is kept as. The settings Keep, days and Keep at least are gone (`retention_days` and `keep_min` in `settings.json` are ignored). A failed backup goes once a newer one is done, or after 7 days.
+
+### Added
+
+- Settings → Backups downloads a backup: a link to its archive in S3, valid for an hour.
+
 ## v0.11.0
 
 ### Added
