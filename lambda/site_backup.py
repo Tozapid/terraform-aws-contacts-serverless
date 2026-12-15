@@ -5,6 +5,7 @@ the environment, so that the file itself does not change from one to the
 next:
 
   BACKUP_BUCKET   the bucket of the backups, made by the module.
+  SITE_NAME       the name of the site, the start of each archive's name.
   TABLE_NAME      the DynamoDB table, every item as DynamoDB JSON.
   USER_POOL_ID    the Cognito users: attributes, groups, two-factor state.
                   Cognito gives no passwords: a restored user sets a new one.
@@ -21,33 +22,47 @@ next:
                   the EventBridge Scheduler schedule that starts the backup;
                   the settings rewrite its time.
 
+Every backup is full: one archive that holds the whole site, whatever the
+backups before it hold, so that any backup can be deleted or put back alone.
+
 In the bucket:
 
   settings.json                       how often, when, how long to keep.
   lock.json                           the backup under way, if any.
-  backups/<id>/manifest.json          what the backup holds, its state.
-  backups/<id>/table.jsonl.gz         the items, one per line.
-  backups/<id>/users.json.gz          the users and the groups.
-  backups/<id>/ssm.json.gz            the parameters.
-  backups/<id>/files-<n>.jsonl.gz     the files: {"b", "k", "e", "s"}.
-  blobs/<name>/<etag>/<key>           the content of each file, kept once
-                                      for every backup that lists it.
+  backups/<name>-<version>-<id>.tar.gz
+                                      the backup.
+  state/<id>.json                     its state, what it holds, its size.
+  state/<id>.pending                  the end of the archive not yet
+                                      uploaded, between two invocations.
 
-A file is copied only when no earlier backup has the same content under the
-same key; deleting a backup deletes the blobs no other backup lists. The
-<id> is the UTC time the backup started, 20261214T030000Z, so that the
-names sort by age. A long backup goes on in a new invocation of the
-function before the old one runs out of time.
+In the archive:
+
+  table.jsonl                         the items, one per line.
+  users.json                          the users and the groups.
+  ssm.json                            the parameters.
+  files/<name>/<key>                  the files, with their content type
+                                      and metadata in the PAX headers
+                                      SITEBACKUP.*.
+  manifest.json                       what the backup holds, last.
+
+The <id> is the UTC time the backup started, 20261214T030000Z, so that the
+names sort by age. The archive goes up as an S3 multipart upload; a long
+backup goes on in a new invocation of the function before the old one runs
+out of time, each invocation adding a gzip member of its own (gzip and tar
+read them as one stream).
 
 scripts/restore_backup.py puts a backup back (see README, Backups).
 """
 
 import gzip
+import io
 import json
 import os
 import re
+import tarfile
 import tempfile
 import time
+import zlib
 from datetime import datetime, timedelta, timezone
 
 import boto3
@@ -64,15 +79,46 @@ DEFAULTS = {
     "weekday": "SUN",
     "day": 1,
     "timezone": "UTC",
-    "retention_days": 30,
-    "keep_min": 3,
+    # How many backups to keep, the newest of each hour, day, week and month
+    # (see keep()); 3 of each by default, so a backup lives about 3 months.
+    "keep_hourly": 3,
+    "keep_daily": 3,
+    "keep_weekly": 3,
+    "keep_monthly": 3,
 }
+KEEP = (
+    ("keep_hourly", "hourly"),
+    ("keep_daily", "daily"),
+    ("keep_weekly", "weekly"),
+    ("keep_monthly", "monthly"),
+)
+
+
+def applies(kind, frequency):
+    """Whether a rule of KEEP counts for backups of this frequency: those no
+    finer than it (every month keeps months only, every week weeks and
+    months, and so on)."""
+    order = [name for _, name in KEEP]
+    return order.index(kind) >= order.index(frequency)
+
+
+# A failed backup is kept this long, for its error, unless a newer one is done.
+FAILED_DAYS = 7
 # A backup takes over the lock of another whose heartbeat is older.
 STALE_SECONDS = 20 * 60
 # A new invocation goes on when less than this is left.
 RESERVE_MS = 120_000
-# Files listed per part.
-PART_FILES = 5000
+# The parts of the upload: S3 wants at least 5 MiB in all but the last.
+PART_BYTES = 64 * 1024 * 1024
+MIN_PART_BYTES = 5 * 1024 * 1024
+# Read from S3 in pieces of this size.
+CHUNK_BYTES = 8 * 1024 * 1024
+# Photos and attachments are mostly compressed already.
+GZIP_LEVEL = 3
+# The PAX headers of a file in the archive.
+PAX = "SITEBACKUP."
+KEPT_HEADERS = ("ContentType", "CacheControl", "ContentDisposition", "ContentEncoding", "ContentLanguage")
+ID_PATTERN = r"\d{8}T\d{6}Z"
 
 _clients = {}
 
@@ -105,6 +151,10 @@ def iso(moment):
 
 def parse_id(backup_id):
     return datetime.strptime(backup_id, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+
+
+def file_buckets():
+    return sorted(json.loads(env("FILE_BUCKETS", "{}") or "{}").items())
 
 
 # S3 ------------------------------------------------------------------------
@@ -180,10 +230,11 @@ def validate(body):
         raise Invalid("day")
     if not isinstance(result["timezone"], str) or not re.fullmatch(r"[A-Za-z0-9_+\-/]{1,64}", result["timezone"]):
         raise Invalid("timezone")
-    if not isinstance(result["retention_days"], int) or not 1 <= result["retention_days"] <= 3650:
-        raise Invalid("retention_days")
-    if not isinstance(result["keep_min"], int) or not 0 <= result["keep_min"] <= 100:
-        raise Invalid("keep_min")
+    for key, _ in KEEP:
+        if not isinstance(result[key], int) or isinstance(result[key], bool) or not 0 <= result[key] <= 100:
+            raise Invalid(key)
+    if not any(result[key] for key, kind in KEEP if applies(kind, result["frequency"])):
+        raise Invalid("keep_" + result["frequency"])
     return result
 
 
@@ -224,6 +275,113 @@ def apply_schedule(conf):
         raise
 
 
+# The archive ---------------------------------------------------------------
+
+
+def clean(text):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-")
+
+
+def archive_name(backup_id):
+    """<name>-<version>-<id>.tar.gz, such as wiki-v1.10.0-20261214T030000Z.tar.gz."""
+    name = env("SITE_NAME") or re.sub(r"-backups-\d+$", "", bucket()) or "site"
+    version = env("APP_VERSION") or "unknown"
+    return "%s-%s-%s.tar.gz" % (clean(name), clean(version), backup_id)
+
+
+class Archive:
+    """The tar.gz of one backup, uploaded in parts as it grows.
+
+    Each invocation writes one gzip member; what it leaves under 5 MiB at the
+    end waits in state/<id>.pending for the next one.
+    """
+
+    def __init__(self, manifest):
+        self.manifest = manifest
+        self.upload = manifest["upload"]
+        self.buffer = tempfile.TemporaryFile()
+        self.zip = zlib.compressobj(GZIP_LEVEL, zlib.DEFLATED, 31)
+        pending = "state/%s.pending" % manifest["id"]
+        if self.upload.get("pending"):
+            body = client("s3").get_object(Bucket=bucket(), Key=pending)["Body"]
+            while True:
+                chunk = body.read(CHUNK_BYTES)
+                if not chunk:
+                    break
+                self.buffer.write(chunk)
+
+    def raw(self, data):
+        self.buffer.write(self.zip.compress(data))
+        if self.buffer.tell() >= PART_BYTES:
+            self.send()
+
+    def add(self, name, size, chunks, pax=None):
+        """One member of the tar: its header, its content, the padding."""
+        info = tarfile.TarInfo(name)
+        info.size = size
+        info.mtime = int(time.time())
+        info.mode = 0o600
+        if pax:
+            info.pax_headers = pax
+        self.raw(info.tobuf(format=tarfile.PAX_FORMAT, encoding="utf-8", errors="surrogateescape"))
+        written = 0
+        for chunk in chunks:
+            chunk = chunk[:size - written]
+            written += len(chunk)
+            self.raw(chunk)
+            if written >= size:
+                break
+        if written < size:
+            raise IOError("%s: %d bytes of %d" % (name, written, size))
+        if size % tarfile.BLOCKSIZE:
+            self.raw(b"\0" * (tarfile.BLOCKSIZE - size % tarfile.BLOCKSIZE))
+
+    def add_bytes(self, name, data):
+        self.add(name, len(data), [data])
+
+    def add_file(self, name, handle, size):
+        handle.seek(0)
+        self.add(name, size, iter(lambda: handle.read(CHUNK_BYTES), b""))
+
+    def send(self):
+        """Uploads the buffer as the next part."""
+        number = len(self.upload["parts"]) + 1
+        size = self.buffer.seek(0, io.SEEK_END)
+        self.buffer.seek(0)
+        answer = client("s3").upload_part(Bucket=bucket(), Key=self.manifest["archive"], UploadId=self.upload["id"],
+                                          PartNumber=number, Body=self.buffer)
+        self.upload["parts"].append({"PartNumber": number, "ETag": answer["ETag"]})
+        self.manifest["bytes"] += size
+        self.buffer.close()
+        self.buffer = tempfile.TemporaryFile()
+
+    def pause(self):
+        """Ends this invocation's member; keeps what is too small for a part."""
+        self.buffer.write(self.zip.flush())
+        key = "state/%s.pending" % self.manifest["id"]
+        if self.buffer.tell() >= MIN_PART_BYTES:
+            self.send()
+            if self.upload.get("pending"):
+                client("s3").delete_object(Bucket=bucket(), Key=key)
+            self.upload["pending"] = False
+        else:
+            self.buffer.seek(0)
+            client("s3").upload_fileobj(self.buffer, bucket(), key)
+            self.upload["pending"] = True
+        self.buffer.close()
+
+    def finish(self):
+        """The end of the tar, the last part, and the archive is whole."""
+        self.raw(b"\0" * (tarfile.BLOCKSIZE * 2))
+        self.buffer.write(self.zip.flush())
+        self.send()
+        self.buffer.close()
+        client("s3").complete_multipart_upload(Bucket=bucket(), Key=self.manifest["archive"], UploadId=self.upload["id"],
+                                               MultipartUpload={"Parts": self.upload["parts"]})
+        if self.upload.get("pending"):
+            client("s3").delete_object(Bucket=bucket(), Key="state/%s.pending" % self.manifest["id"])
+
+
 # The backup ----------------------------------------------------------------
 
 
@@ -256,13 +414,26 @@ def release(backup_id):
 
 
 def manifest_key(backup_id):
-    return "backups/%s/manifest.json" % backup_id
+    return "state/%s.json" % backup_id
+
+
+def abort(manifest):
+    """Drops the unfinished upload of a backup and what waits for it."""
+    upload = manifest.get("upload") or {}
+    if upload.get("id"):
+        try:
+            client("s3").abort_multipart_upload(Bucket=bucket(), Key=manifest["archive"], UploadId=upload["id"])
+        except ClientError:
+            pass
+    client("s3").delete_object(Bucket=bucket(), Key="state/%s.pending" % manifest["id"])
 
 
 def fail(backup_id, reason):
     manifest = get_json(manifest_key(backup_id))
     if manifest and manifest.get("status") == "running":
+        abort(manifest)
         manifest.update(status="failed", error=reason, finished=iso(now()))
+        manifest.pop("upload", None)
         put_json(manifest_key(backup_id), manifest)
 
 
@@ -271,38 +442,37 @@ def start(trigger):
     backup_id = stamp(now())
     if not take_lock(backup_id):
         return None
+    archive = "backups/" + archive_name(backup_id)
+    upload = client("s3").create_multipart_upload(Bucket=bucket(), Key=archive, ContentType="application/gzip")
     put_json(manifest_key(backup_id), {
         "id": backup_id,
         "status": "running",
         "trigger": trigger,
         "version": env("APP_VERSION"),
         "started": iso(now()),
+        "archive": archive,
         "parts": {},
         "counts": {},
         "bytes": 0,
-        "files_parts": 0,
+        "upload": {"id": upload["UploadId"], "parts": [], "pending": False},
     })
     return backup_id
 
 
-def dump_table(backup_id):
+def dump_table(archive):
     """Every item of the table, one DynamoDB JSON object per line."""
     name = env("TABLE_NAME")
     count = 0
-    with tempfile.TemporaryFile() as raw:
-        with gzip.GzipFile(fileobj=raw, mode="wb") as out:
-            for page in client("dynamodb").get_paginator("scan").paginate(TableName=name, ConsistentRead=True):
-                for item in page.get("Items", []):
-                    out.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
-                    count += 1
-        size = raw.tell()
-        raw.seek(0)
-        client("s3").upload_fileobj(raw, bucket(), "backups/%s/table.jsonl.gz" % backup_id,
-                                    ExtraArgs={"ContentType": "application/gzip"})
-    return count, size
+    with tempfile.TemporaryFile() as out:
+        for page in client("dynamodb").get_paginator("scan").paginate(TableName=name, ConsistentRead=True):
+            for item in page.get("Items", []):
+                out.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
+                count += 1
+        archive.add_file("table.jsonl", out, out.tell())
+    return count
 
 
-def dump_users(backup_id):
+def dump_users(archive):
     """The users with their attributes, groups and two-factor state."""
     cognito = client("cognito-idp")
     pool = env("USER_POOL_ID")
@@ -328,74 +498,75 @@ def dump_users(backup_id):
                 "PreferredMFA": detail.get("PreferredMfaSetting"),
                 "Groups": member,
             })
-    size = put_json("backups/%s/users.json.gz" % backup_id, {"pool": pool, "groups": groups, "users": users})
-    return len(users), size
+    archive.add_bytes("users.json", dumps({"pool": pool, "groups": groups, "users": users}))
+    return len(users)
 
 
-def dump_parameters(backup_id):
+def dump_parameters(archive):
     found = []
     pages = client("ssm").get_paginator("get_parameters_by_path").paginate(Path=env("SSM_PATH"), Recursive=True, WithDecryption=True)
     for page in pages:
         found += [{"Name": item["Name"], "Type": item["Type"], "Value": item["Value"]} for item in page.get("Parameters", [])]
-    size = put_json("backups/%s/ssm.json.gz" % backup_id, {"path": env("SSM_PATH"), "parameters": found})
-    return len(found), size
+    archive.add_bytes("ssm.json", dumps({"path": env("SSM_PATH"), "parameters": found}))
+    return len(found)
 
 
-def blob_key(name, etag, key):
-    return "blobs/%s/%s/%s" % (name, etag, key)
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, indent=1, default=str).encode()
 
 
-def copy_files(backup_id, context, cursor):
-    """Lists the file buckets from cursor on and copies new content.
+def add_object(archive, name, source, key):
+    """One file of a file bucket, with what it is served as."""
+    got = client("s3").get_object(Bucket=source, Key=key)
+    pax = {PAX + "bucket": name, PAX + "key": key, PAX + "etag": got.get("ETag", "").strip('"')}
+    for header in KEPT_HEADERS:
+        if got.get(header):
+            pax[PAX + header] = got[header]
+    if got.get("Metadata"):
+        pax[PAX + "Metadata"] = json.dumps(got["Metadata"], ensure_ascii=False)
+    size = got["ContentLength"]
+    body = got["Body"]
+    archive.add("files/%s/%s" % (name, key), size, iter(lambda: body.read(CHUNK_BYTES), b""), pax)
+    return size
+
+
+def copy_files(backup_id, archive, context, cursor):
+    """Adds the files of the buckets from cursor on.
 
     Returns the cursor to go on from in a new invocation, or None when every
     bucket is done.
     """
-    sources = sorted(json.loads(env("FILE_BUCKETS", "{}") or "{}").items())
-    manifest = get_json(manifest_key(backup_id))
+    sources = file_buckets()
+    counts = archive.manifest["counts"]
     s3 = client("s3")
     index = cursor.get("bucket", 0)
-    token = cursor.get("token")
+    after = cursor.get("after")
     while index < len(sources):
         name, source = sources[index]
-        have = {key[len("blobs/%s/" % name):] for key, _, _ in keys("blobs/%s/" % name)}
+        args = {"Bucket": source}
         while True:
-            args = {"Bucket": source, "MaxKeys": min(1000, PART_FILES)}
-            if token:
-                args["ContinuationToken"] = token
-            listed = []
-            files = 0
-            while files < PART_FILES:
-                page = s3.list_objects_v2(**args)
-                for item in page.get("Contents", []):
-                    etag = item["ETag"].strip('"')
-                    if "%s/%s" % (etag, item["Key"]) not in have:
-                        copy_source = {"Bucket": source, "Key": item["Key"]}
-                        s3.copy(copy_source, bucket(), blob_key(name, etag, item["Key"]))
-                        manifest["bytes"] += item["Size"]
-                    listed.append({"b": name, "k": item["Key"], "e": etag, "s": item["Size"]})
-                    files += 1
-                token = page.get("NextContinuationToken")
-                if not token:
-                    break
-                args["ContinuationToken"] = token
+            if after:
+                args["StartAfter"] = after
+            page = s3.list_objects_v2(**args)
+            for item in page.get("Contents", []):
                 if context and context.get_remaining_time_in_millis() < RESERVE_MS:
-                    break
-            if listed:
-                part = manifest["files_parts"]
-                manifest["files_parts"] = part + 1
-                put_json("backups/%s/files-%d.jsonl.gz" % (backup_id, part), listed)
-                manifest["counts"]["files"] = manifest["counts"].get("files", 0) + len(listed)
-                manifest["counts"]["files_bytes"] = manifest["counts"].get("files_bytes", 0) + sum(item["s"] for item in listed)
-            put_json(manifest_key(backup_id), manifest)
-            if not token:
+                    return {"bucket": index, "after": after}
+                try:
+                    size = add_object(archive, name, source, item["Key"])
+                except ClientError as error:
+                    # Deleted since it was listed.
+                    if error.response["Error"]["Code"] not in ("NoSuchKey", "404"):
+                        raise
+                    size = None
+                if size is not None:
+                    counts["files"] = counts.get("files", 0) + 1
+                    counts["files_bytes"] = counts.get("files_bytes", 0) + size
+                after = item["Key"]
+            if not page.get("IsTruncated"):
                 break
-            if context and context.get_remaining_time_in_millis() < RESERVE_MS:
-                return {"bucket": index, "token": token}
+            beat(backup_id)
         index += 1
-        token = None
-        if context and context.get_remaining_time_in_millis() < RESERVE_MS and index < len(sources):
-            return {"bucket": index}
+        after = None
     return None
 
 
@@ -411,32 +582,37 @@ def run(backup_id, context, cursor=None):
     """Takes the backup, or goes on with it from cursor."""
     beat(backup_id)
     try:
+        manifest = get_json(manifest_key(backup_id))
+        archive = Archive(manifest)
         if cursor is None:
-            manifest = get_json(manifest_key(backup_id))
             for part, dump in (("table", dump_table), ("users", dump_users), ("ssm", dump_parameters)):
                 enabled = {"table": env("TABLE_NAME"), "users": env("USER_POOL_ID"), "ssm": env("SSM_PATH")}[part]
                 if not enabled:
                     continue
-                count, size = dump(backup_id)
+                manifest["counts"][part] = dump(archive)
                 manifest["parts"][part] = True
-                manifest["counts"][part] = count
-                manifest["bytes"] += size
-            put_json(manifest_key(backup_id), manifest)
             cursor = {}
-        rest = copy_files(backup_id, context, cursor)
+        rest = copy_files(backup_id, archive, context, cursor)
         if rest is not None:
+            archive.pause()
+            put_json(manifest_key(backup_id), manifest)
             beat(backup_id)
             go_on(backup_id, rest)
             return
-        manifest = get_json(manifest_key(backup_id))
-        manifest["parts"]["files"] = bool(json.loads(env("FILE_BUCKETS", "{}") or "{}"))
+        manifest["parts"]["files"] = [name for name, _ in file_buckets()]
         manifest.update(status="done", finished=iso(now()))
+        inside = {key: value for key, value in manifest.items() if key not in ("upload", "bytes")}
+        inside["name"] = env("SITE_NAME")
+        archive.add_bytes("manifest.json", dumps(inside))
+        archive.finish()
+        manifest.pop("upload")
         put_json(manifest_key(backup_id), manifest)
     except Exception as error:
         fail(backup_id, "%s: %s" % (type(error).__name__, error))
         release(backup_id)
         raise
     release(backup_id)
+    drop_incremental()
     prune()
 
 
@@ -444,55 +620,106 @@ def run(backup_id, context, cursor=None):
 
 
 def manifests():
-    """Every backup's manifest, newest first."""
-    ids = set()
-    for key, _, _ in keys("backups/"):
-        parts = key.split("/")
-        if len(parts) >= 3:
-            ids.add(parts[1])
+    """Every backup's state, newest first."""
     result = []
-    for backup_id in sorted(ids, reverse=True):
-        manifest = get_json(manifest_key(backup_id))
-        result.append(manifest or {"id": backup_id, "status": "broken"})
+    for key, _, _ in sorted(keys("state/"), reverse=True):
+        found = re.fullmatch(r"state/(%s)\.json" % ID_PATTERN, key)
+        if found:
+            result.append(get_json(key) or {"id": found.group(1), "status": "broken"})
     return result
 
 
 def remove(backup_id):
-    delete_keys(key for key, _, _ in keys("backups/%s/" % backup_id))
+    manifest = get_json(manifest_key(backup_id)) or {}
+    if manifest.get("upload"):
+        abort(manifest)
+    if manifest.get("archive"):
+        client("s3").delete_object(Bucket=bucket(), Key=manifest["archive"])
+    delete_keys(key for key, _, _ in keys("state/%s." % backup_id))
 
 
-def collect_blobs():
-    """Deletes the blobs that no backup lists."""
-    used = set()
-    for key, _, _ in keys("backups/"):
-        if re.search(r"/files-\d+\.jsonl\.gz$", key):
-            for item in get_json(key, []):
-                used.add(blob_key(item["b"], item["e"], item["k"]))
-    delete_keys(key for key, _, _ in keys("blobs/") if key not in used)
+def drop_incremental():
+    """Deletes the backups of the versions before full archives.
+
+    They were backups/<id>/ with the files in blobs/, shared between them;
+    a full backup now holds everything they held.
+    """
+    delete_keys(key for key, _, _ in keys("backups/") if "/" in key[len("backups/"):])
+    delete_keys(key for key, _, _ in keys("blobs/"))
+
+
+def zone(name):
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return timezone.utc
+
+
+def period(moment, kind):
+    """The hour, day, ISO week or month a moment falls in."""
+    if kind == "hourly":
+        return moment.strftime("%Y-%m-%d %H")
+    if kind == "daily":
+        return moment.strftime("%Y-%m-%d")
+    if kind == "weekly":
+        year, week, _ = moment.isocalendar()
+        return "%d-W%02d" % (year, week)
+    return moment.strftime("%Y-%m")
+
+
+def keep(items, conf):
+    """{id: [why]} of the finished backups to keep.
+
+    Grandfather-father-son, as restic forget --keep-daily and the like: the
+    newest backup of each of the last keep_daily days that have one, of the
+    last keep_weekly weeks, keep_monthly months, keep_hourly hours, of the
+    rules no finer than the frequency (applies()). One
+    backup may count for several; periods without a backup do not count.
+    Days start at midnight in the time zone of the settings.
+    """
+    tz = zone(conf["timezone"])
+    done = []
+    for item in items:
+        if item.get("status") != "done":
+            continue
+        try:
+            done.append((item["id"], parse_id(item["id"]).astimezone(tz)))
+        except ValueError:
+            continue
+    done.sort(reverse=True)
+    reasons = {}
+    for key, kind in KEEP:
+        # Only the rules no finer than the backups, as on the page.
+        if not applies(kind, conf["frequency"]):
+            continue
+        seen = set()
+        for backup_id, moment in done:
+            if len(seen) >= conf[key]:
+                break
+            mark = period(moment, kind)
+            if mark in seen:
+                continue
+            seen.add(mark)
+            reasons.setdefault(backup_id, []).append(kind)
+    return reasons
 
 
 def prune():
-    """Deletes what is older than retention_days, keeping keep_min."""
+    """Deletes the finished backups keep() does not keep, and failed ones
+    once a newer backup is done or after FAILED_DAYS."""
     conf = settings()
     held = (get_json("lock.json", {}) or {}).get("id")
-    cutoff = now() - timedelta(days=conf["retention_days"])
-    kept = 0
-    removed = False
-    for manifest in manifests():
-        if manifest["id"] == held:
+    items = manifests()
+    kept = keep(items, conf)
+    newest_done = max((item["id"] for item in items if item.get("status") == "done"), default="")
+    cutoff = stamp(now() - timedelta(days=FAILED_DAYS))
+    for manifest in items:
+        backup_id = manifest["id"]
+        if backup_id == held or backup_id in kept:
             continue
-        if manifest.get("status") == "done" and kept < conf["keep_min"]:
-            kept += 1
-            continue
-        try:
-            old = parse_id(manifest["id"]) < cutoff
-        except ValueError:
-            old = True
-        if old:
-            remove(manifest["id"])
-            removed = True
-    if removed:
-        collect_blobs()
+        if manifest.get("status") == "done" or backup_id < newest_done or backup_id < cutoff:
+            remove(backup_id)
 
 
 # API -----------------------------------------------------------------------
@@ -519,7 +746,23 @@ def is_admin(event):
 
 
 def summary(manifest):
-    return {key: manifest.get(key) for key in ("id", "status", "trigger", "version", "started", "finished", "bytes", "counts", "error")}
+    result = {key: manifest.get(key) for key in ("id", "status", "trigger", "version", "started", "finished", "bytes", "counts", "error")}
+    result["archive"] = (manifest.get("archive") or "").rsplit("/", 1)[-1] or None
+    return result
+
+
+def download(backup_id):
+    """A link to the archive, good for an hour."""
+    manifest = get_json(manifest_key(backup_id))
+    if not manifest or manifest.get("status") != "done":
+        return respond(404, {"error": "not_found"})
+    name = manifest["archive"].rsplit("/", 1)[-1]
+    url = client("s3").generate_presigned_url("get_object", ExpiresIn=3600, Params={
+        "Bucket": bucket(),
+        "Key": manifest["archive"],
+        "ResponseContentDisposition": 'attachment; filename="%s"' % name,
+    })
+    return respond(200, {"url": url, "name": name})
 
 
 def api(event):
@@ -530,20 +773,24 @@ def api(event):
     tail = path.split("/api/backups", 1)[-1].strip("/")
     if method == "GET" and not tail:
         held = get_json("lock.json", {}) or {}
+        items = manifests()
+        kept = keep(items, settings())
         return respond(200, {
             "settings": settings(),
             "expression": expression(settings()),
             "running": held.get("id"),
-            "backups": [summary(item) for item in manifests()],
+            "backups": [dict(summary(item), keep=kept.get(item["id"], [])) for item in items],
             "bucket": bucket(),
             "version": env("APP_VERSION"),
             "contents": {
                 "table": bool(env("TABLE_NAME")),
                 "users": bool(env("USER_POOL_ID")),
-                "files": sorted(json.loads(env("FILE_BUCKETS", "{}") or "{}")),
+                "files": [name for name, _ in file_buckets()],
                 "ssm": env("SSM_PATH"),
             },
         })
+    if method == "GET" and re.fullmatch(ID_PATTERN + "/download", tail or ""):
+        return download(tail.split("/")[0])
     if method == "PUT" and tail == "settings":
         try:
             body = json.loads(event.get("body") or "{}")
@@ -568,11 +815,10 @@ def api(event):
             Payload=json.dumps({"action": "run", "id": backup_id}).encode(),
         )
         return respond(202, {"id": backup_id})
-    if method == "DELETE" and re.fullmatch(r"\d{8}T\d{6}Z", tail or ""):
+    if method == "DELETE" and re.fullmatch(ID_PATTERN, tail or ""):
         if (get_json("lock.json", {}) or {}).get("id") == tail:
             return respond(409, {"error": "running"})
         remove(tail)
-        collect_blobs()
         return respond(200, {"deleted": tail})
     return respond(404, {"error": "not_found"})
 
