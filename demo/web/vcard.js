@@ -311,7 +311,7 @@
   // Writing ------------------------------------------------------------------------
 
   const escapeText = (value) => String(value || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
-  const escape = (value) => escapeText(value).replace(/;/g, "\\;").replace(/,/g, "\\,");
+  const escape = (value) => String(value || "").replace(/[\\;,]/g, "\\$&").replace(/\n/g, "\\n");
   // A parameter has no escapes, the backslash is plain text: only quotes are swapped.
   const escapeParam = (value) => {
     const text = value.split('"').join("'");
