@@ -312,7 +312,11 @@
 
   const escapeText = (value) => String(value || "").replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
   const escape = (value) => escapeText(value).replace(/;/g, "\\;").replace(/,/g, "\\,");
-  const escapeParam = (value) => (/[;:,]/.test(value) ? `"${value.replace(/"/g, "'")}"` : value.replace(/"/g, "'"));
+  // A parameter has no escapes, the backslash is plain text: only quotes are swapped.
+  const escapeParam = (value) => {
+    const text = value.split('"').join("'");
+    return /[;:,]/.test(text) ? `"${text}"` : text;
+  };
 
   // Lines of at most 75 octets, not splitting a character.
   function fold(line) {
