@@ -14,6 +14,7 @@
     en: {
       title: "Backups",
       intro: "The whole site is copied to its own S3 bucket: the database, the users and their groups, the users' files and the secret parameters. Each backup is full: one archive, <name>-<version>-<date>.tar.gz, that holds everything and can be downloaded.",
+      demoReadonly: "Not available in the demo.",
       demo: "Backups are off in the demo: the site_backup variable of the module turns them on in production. This is how the settings look there.",
       bucket: "Bucket",
       contents: "What is saved",
@@ -78,6 +79,7 @@
     ru: {
       title: "Бекапы",
       intro: "Весь сайт копируется в его собственный бакет S3: база данных, пользователи и их группы, файлы пользователей и секретные параметры. Каждый бекап полный: один архив <имя>-<версия>-<дата>.tar.gz со всем содержимым, его можно скачать.",
+      demoReadonly: "В демо это недоступно.",
       demo: "В демо бекапы выключены: на проде их включает переменная site_backup модуля. Так там выглядят настройки.",
       bucket: "Бакет",
       contents: "Что сохраняется",
@@ -142,6 +144,7 @@
     fr: {
       title: "Sauvegardes",
       intro: "Tout le site est copié dans son propre bucket S3 : la base de données, les utilisateurs et leurs groupes, les fichiers des utilisateurs et les paramètres secrets. Chaque sauvegarde est complète : une seule archive, <nom>-<version>-<date>.tar.gz, qui contient tout et peut être téléchargée.",
+      demoReadonly: "Indisponible dans la démo.",
       demo: "Les sauvegardes sont désactivées dans la démo : la variable site_backup du module les active en production. Voici à quoi y ressemblent les réglages.",
       bucket: "Bucket",
       contents: "Ce qui est sauvegardé",
@@ -206,6 +209,7 @@
     it: {
       title: "Backup",
       intro: "L'intero sito viene copiato nel suo bucket S3: il database, gli utenti e i loro gruppi, i file degli utenti e i parametri segreti. Ogni backup è completo: un solo archivio, <nome>-<versione>-<data>.tar.gz, che contiene tutto e si può scaricare.",
+      demoReadonly: "Non disponibile nella demo.",
       demo: "Nella demo i backup sono disattivati: in produzione li attiva la variabile site_backup del modulo. Ecco come appaiono lì le impostazioni.",
       bucket: "Bucket",
       contents: "Cosa viene salvato",
@@ -317,7 +321,7 @@
         data = {};
       }
       if (!response.ok) {
-        const failure = new Error(data.error === "invalid" ? t("invalid", { field: data.field }) : data.error === "running" ? t("running") : t("error"));
+        const failure = new Error(data.error === "invalid" ? t("invalid", { field: data.field }) : data.error === "running" ? t("running") : data.error === "demo" ? t("demoReadonly") : t("error"));
         failure.status = response.status;
         throw failure;
       }

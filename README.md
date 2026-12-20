@@ -18,9 +18,7 @@ Everything is Terraform and AWS managed services: no servers, nothing running be
 
 **<https://d1x6hytqipiz4r.cloudfront.net>**
 
-Sign in with `demo@example.com` / `Demo-Password-1` (the fields are filled in for you).
-
-The demo address book is English and made up. Everything on the page works: create, edit, delete and restore cards, read and restore their history, search (also in the history), merge the duplicates it holds, groups, family relations and the family graph, drafts, import and export of vCard, photos. **The sync is only shown**: Google, iCloud and the devices appear connected, with a sync log of examples, but there is no CardDAV server, and no Google or Apple account behind them. The demo user is an administrator, so the users are there to look at; changing them is not. The demo is public and goes back to its initial state **six hours after the first change** (a demo nobody changes is not reset): the address books, photos, drafts and logs are wiped, the examples of [`seed/seed.json`](seed/seed.json) are written again, the demo password is put back and any other user is deleted. Changing the password and two-factor authentication are hidden in the demo, so no visitor can lock the others out.
+The demo is **static files**: the real page of [`web/`](web) with no server behind it, so nothing has to wake up and no sign-in is asked. Create, edit, delete and restore cards, read and restore their history, search (also in the history), merge the duplicates, change groups, look at the family graph, leave a draft and find it after a reload, add photos, import a vCard file and export the book: the answers of the API are made in your browser ([`demo/web/api.js`](demo/web/api.js)) over the made-up examples of [`seed/seed.json`](seed/seed.json). **The sync is only shown**: Google, iCloud and the devices appear connected, with a sync log of examples, but nothing is behind them; the reminders are kept and no mail is sent. What you change stays in your browser; **Start over** at the bottom of the page brings the examples back. Every section of the settings is there to look at and click through: the password, two-factor authentication and the backups, the users and the accounts of Google and iCloud answer "Not available in the demo" to a change.
 
 ## Features
 
@@ -54,7 +52,6 @@ flowchart LR
   EB[EventBridge Scheduler] --> LG[Lambda: Google sync] <--> G[People API]
   EB --> LI[Lambda: iCloud sync] <--> I[contacts.icloud.com]
   L & LD & LG & LI <--> DB[(DynamoDB)]
-  EB2[EventBridge Scheduler, demo only, after a change] --> R[Lambda: reset]
 ```
 
 | Part | Service |
@@ -69,7 +66,6 @@ flowchart LR
 | iCloud | `lambda/icloud_sync.py`, a CardDAV client of iCloud, EventBridge Scheduler every `icloud_sync_minutes` |
 | Notifications | `lambda/notifications.py`, EventBridge Scheduler every hour, mails through SES (production with `sender_address`) |
 | Full export | `export.tf`, `lambda/export.py`: the function `<name>-export`, which the API starts in the background; the archive goes to `exports/` of the photos bucket for a day |
-| Demo reset | `lambda/reset.py`, a one-off EventBridge Scheduler schedule that the first change makes |
 
 ### Sync
 
@@ -100,7 +96,7 @@ Settings → Notifications chooses what a user hears about by mail, from the sam
 
 `notifications.tf` makes a function that EventBridge Scheduler (`schedules.tf`) wakes every hour; it reads only the users with a rule that is on (`pk = NOTIFY`), and a user whose hour it is gets the mail. "Send a test mail" mails what the rules make due today, to check that the mails arrive.
 
-The module makes `domain_name` an SES identity (`ses.tf`, unless `ses_identity = false`): Easy DKIM (three CNAMEs), a MAIL FROM domain `mail.<domain_name>` (MX and SPF) and DMARC, in the Route 53 zone. SES verifies the domain a few minutes after the apply. While the SES account of the region is in the sandbox, mails reach only the addresses verified in SES. The demo creates no SES identity and sends no mail: `demo = true` or an empty `sender_address` turns it off.
+The module makes `domain_name` an SES identity (`ses.tf`, unless `ses_identity = false`): Easy DKIM (three CNAMEs), a MAIL FROM domain `mail.<domain_name>` (MX and SPF) and DMARC, in the Route 53 zone. SES verifies the domain a few minutes after the apply. While the SES account of the region is in the sandbox, mails reach only the addresses verified in SES. `demo = true` or an empty `sender_address` turns it off.
 
 ## Use the module
 
@@ -141,7 +137,6 @@ module "contacts" {
 | `sender_address`, `sync_alert_failures` | `""`, `3` | From address of the mails about a failing sync and of the notifications, on `domain_name`; empty: no mails |
 | `ses_identity` | `true` | The module makes `domain_name` the SES identity (`ses.tf`); `false` when the caller manages it |
 | `demo` | `false` | Public demo: the sign-in published and filled in, the sync shown and not run, no password change or two-factor authentication, read-only administration, no mails |
-| `reset_delay_hours` | `0` | Hours after the first change that the demo is reset (`6` there); `0`: no reset |
 | `access_logs_bucket` | `""` | Bucket of the access logs (see [Access logs](#access-logs)) |
 | `site_backup` | `false` | Backups of the whole site to `<name>-backups-<account>` (see [Backups](#backups)) |
 | `photos_key_from` | preview: its site | Stack whose CloudFront key signs the photo cookies |
@@ -153,7 +148,11 @@ The domains need a public Route 53 zone in the same account, where the module va
 
 ### The demo
 
-[`demo/`](demo) is the root module of the public demo: the module from `../` with `demo = true`, the published sign-in, the reset six hours after a change and no domain, so it answers at its CloudFront address and touches no DNS; there is no CardDAV server, no Google and no iCloud function (the page shows them connected, with the sync log of the seed), no SES identity and no mail; point-in-time recovery is off, and the buckets go with their content on `terraform destroy`.
+[`demo/`](demo) is the root module of the public demo, and it does **not** deploy the module: only a private bucket and a CloudFront distribution (`demo/site.tf`) at its CloudFront address. It serves `web/` as it is, with two changes: `index.html` loads `demo/web/kit.js` and `demo/web/api.js` in place of the Cognito library, and `config.js` carries the examples. `kit.js`, the same in every `*-serverless` module, stands in for the sign-in, answers `/api` and keeps the changes in the browser; `api.js` holds the rules of this API. **A change of the API that the page relies on goes into `demo/web/api.js` too.** No Lambda, API Gateway, Cognito or DynamoDB.
+
+The demo used to be the module itself. `demo/moved.tf` keeps its bucket and distribution, and so its address; the rest is destroyed. The CI refuses a plan that destroys a data bucket, the table or the user pool, so the first apply after this change is done by hand ([From a workstation](#from-a-workstation)).
+
+The module keeps the input `demo` for anyone who wants a public demo with a server; nothing resets its data.
 
 ## Deploy
 
@@ -169,7 +168,7 @@ New to AWS? [`docs/`](docs/README.md) walks through every step with screenshots:
 
 [`.github/workflows/terraform.yml`](.github/workflows/terraform.yml) only calls the shared workflow of [Tozapid/demo-ci-cd-skeleton](https://github.com/Tozapid/demo-ci-cd-skeleton), with `working_directory: demo`:
 
-- every push and pull request: `terraform fmt` and `terraform validate` of `demo/`, and with it of the module; the Lambda tests; the page's syntax check;
+- every push and pull request: `terraform fmt` and `terraform validate` of `demo/` and, through `tests/module/`, of the module; the Lambda tests; the page's syntax check;
 - pull requests from this repository: `terraform plan` in the environment `demo`;
 - a preview of a pull request, by hand: Run workflow with `preview` = its number deploys its last push once more as `contacts-serverless-pr<number>`, with its own state, and comments the address on it. A preview signs photo cookies with the CloudFront key of the main site (read from the SSM parameter `/contacts-serverless/cloudfront-key-ids`), because an account holds at most ten CloudFront public keys; the main site has to be deployed first. The variable `photos_key_from` changes where the key comes from. It is destroyed when the pull request is merged or closed, by hand (`destroy`), or by the daily sweep, which also takes those not deployed for a week;
 - a push to `main` or a manual run: plan and apply in the environment `demo`. The job stops if the plan would destroy or replace a bucket, the table or the user pool;
@@ -194,7 +193,7 @@ terraform apply
 
 ## Backups
 
-With `site_backup = true` (production; the demo shows the section turned off) the module backs up the whole site to a bucket of its own, `<name>-backups-<account>` (`site-backup.tf`, encrypted with the AWS managed key `aws/s3`):
+With `site_backup = true` (production; the demo shows the section with made-up backups) the module backs up the whole site to a bucket of its own, `<name>-backups-<account>` (`site-backup.tf`, encrypted with the AWS managed key `aws/s3`):
 
 - the DynamoDB table, every item as DynamoDB JSON;
 - the Cognito users with their attributes, groups and two-factor state, and the groups (Cognito gives no passwords and no authenticator secrets);
@@ -237,15 +236,15 @@ The bucket is yours, in the same account: its policy has to let `delivery.logs.a
 cd lambda && python3 -m unittest discover -v -p '*_test.py'
 ```
 
-The tests use no network: DynamoDB, S3, Cognito, SSM, SES and the People API are faked, and iCloud is the CardDAV server of this very app with a second user, so the client of iCloud talks to a real server. The reset is tested end to end through the API.
+The tests use no network: DynamoDB, S3, Cognito, SSM, SES and the People API are faked, and iCloud is the CardDAV server of this very app with a second user, so the client of iCloud talks to a real server. The examples of the static demo go through the API too.
 
 ## Cost
 
 | Service | Test environment (demo) | Production, light use* |
 | --- | --- | --- |
-| Lambda, EventBridge, API Gateway, Cognito, CloudFront | free allowances | free allowances |
-| DynamoDB on demand, S3, CloudWatch Logs | a few cents | a few cents |
-| **Total** | **cents a month** | **under $1 a month** |
+| Lambda, EventBridge, API Gateway, Cognito, CloudFront | — | free allowances |
+| DynamoDB on demand, S3, CloudWatch Logs | — | a few cents |
+| **Total** | **under $0.01 a month** | **under $1 a month** |
 
 \* A handful of users and devices, syncs every 5 minutes. A WAF web ACL is left out on purpose: it alone would cost about $5–6 a month. Prices change; check the AWS pricing pages for your region.
 
@@ -254,7 +253,7 @@ The tests use no network: DynamoDB, S3, Cognito, SSM, SES and the People API are
 | Path | What it is |
 | --- | --- |
 | `lambda.tf`, `iam.tf`, `lambda/contacts.py`, `lambda/vcard.py` | The API, its permissions, the cards and vCard |
-| `carddav.tf`, `lambda/carddav.py` | The CardDAV server (production only) |
+| `carddav.tf`, `lambda/carddav.py` | The CardDAV server |
 | `google.tf`, `lambda/google_sync.py` | The sync with Google Contacts (with `google_client_id`) |
 | `icloud.tf`, `lambda/icloud_sync.py` | The sync with iCloud Contacts (with `icloud_enabled`) |
 | `ses.tf` | The SES identity of `domain_name` for the sync alerts and the notifications (production with `sender_address`) |
@@ -262,9 +261,10 @@ The tests use no network: DynamoDB, S3, Cognito, SSM, SES and the People API are
 | `apigateway.tf`, `cognito.tf` | The API and the users |
 | `dynamodb.tf`, `s3.tf` | The table, the page and photo buckets |
 | `cloudfront.tf`, `cloudfront/`, `dns.tf`, `frontend.tf`, `web/` | The distribution, the domains, the page, its fields (`fields.js`) and translations (`i18n.js`) |
-| `reset.tf`, `lambda/reset.py`, `seed/seed.json` | The reset of the demo and its examples |
+| `seed/seed.json` | The examples of the static demo |
 | `main.tf`, `terraform.tf`, `variables.tf`, `outputs.tf` | The module: its providers (`aws`, `aws.global`), inputs and outputs |
-| `demo/` | The public demo, a call of the module, and the moves of its state |
+| `demo/` | The public demo: static files, with `demo/web/` in place of the API |
+| `tests/module/` | A call of the module for `terraform validate` in the CI |
 | `examples/production/` | A starting point for production |
 | `docs/` | Setup guides with screenshots: AWS account, Terraform, IAM user, Google, iCloud |
 

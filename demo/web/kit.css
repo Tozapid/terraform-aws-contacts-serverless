@@ -1,0 +1,6 @@
+/* The note of the static demo (kit.js); the same file is in demo/web/ of
+   every module and uses the colours of the page. */
+.static-demo { position: fixed; left: 12px; bottom: max(12px, env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 6px 12px; border: 1px solid var(--line, rgb(127 127 127 / 25%)); border-radius: 999px; background: var(--surface, #fff); color: var(--muted, inherit); box-shadow: var(--shadow-sm, 0 1px 2px rgb(16 24 40 / 6%)); font: 12px/1.35 var(--sans, system-ui, sans-serif); }
+.static-demo button { flex: none; min-height: 0; padding: 0; border: 0; background: none; color: var(--accent-text, #4338ca); font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; }
+/* Room under the page, so that the note covers nothing at its end. */
+body { padding-bottom: 56px; }

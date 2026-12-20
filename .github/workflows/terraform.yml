@@ -44,3 +44,22 @@ jobs:
       contents: write
       id-token: write
       pull-requests: write
+
+  # The shared workflow validates demo/, which is static files and does not
+  # call the module: the module is validated here.
+  module:
+    name: Module validate
+    if: >-
+      github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.action != 'closed')
+      || (github.event_name == 'workflow_dispatch' && inputs.preview == '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.16.3"
+      - name: terraform validate
+        working-directory: tests/module
+        run: |
+          terraform init -backend=false
+          terraform validate

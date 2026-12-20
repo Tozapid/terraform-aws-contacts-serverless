@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
 from boto3.dynamodb.types import TypeDeserializer
 
@@ -790,60 +791,44 @@ class CookieTest(unittest.TestCase):
             contacts._signing_key = None
 
 
-class ArmResetTest(unittest.TestCase):
-    """The first change of the demo schedules its reset once."""
+class SeedTest(unittest.TestCase):
+    """The examples of the static demo (seed/seed.json), which the browser
+    keeps: the API takes them all, and every reference has its example."""
 
     def setUp(self):
-        self.calls = []
-        test = self
+        self.table = FakeTable()
+        contacts._table = self.table
+        contacts._dynamodb = FakeDynamo(self.table)
+        os.environ.update({"TABLE_NAME": "contacts", "UID_DOMAIN": "contacts.example.com"})
 
-        class Scheduler:
-            def create_schedule(self, **kwargs):
-                test.calls.append(kwargs)
-                if len(test.calls) > 1:
-                    error = Exception("exists")
-                    error.response = {"Error": {"Code": "ConflictException"}}
-                    raise error
+    def test_the_api_takes_every_example(self):
+        import notifications
 
-        self.env = mock.patch.dict(os.environ, {
-            "RESET_SCHEDULE_NAME": "demo-reset", "RESET_DELAY_HOURS": "6",
-            "RESET_FUNCTION_ARN": "arn:aws:lambda:eu-central-1:1:function:demo-reset",
-            "RESET_ROLE_ARN": "arn:aws:iam::1:role/demo-reset-scheduler",
-        })
-        self.env.start()
-        contacts._scheduler = Scheduler()
-        contacts._reset_armed_until = 0.0
+        seed = json.loads((Path(__file__).parent.parent / "seed" / "seed.json").read_text(encoding="utf-8"))
+        made = {}
 
-    def tearDown(self):
-        self.env.stop()
-        contacts._scheduler = None
-        contacts._reset_armed_until = 0.0
+        def card(fields):
+            # A person "to" an example is one that comes before.
+            related = [{"label": entry["label"], "value": vcard.display_name(made[entry["to"]]), "contact": made[entry["to"]]["id"]} if "to" in entry else entry
+                       for entry in fields.get("related", [])]
+            return {**fields, "related": related}
 
-    def test_reads_and_errors_start_nothing(self):
-        contacts.arm_reset("GET", 200)
-        contacts.arm_reset("POST", 400)
-        self.assertEqual(self.calls, [])
-
-    def test_first_change_schedules_once(self):
-        contacts.arm_reset("POST", 200)
-        contacts.arm_reset("PUT", 200)
-        self.assertEqual(len(self.calls), 1)
-        call = self.calls[0]
-        self.assertEqual(call["Name"], "demo-reset")
-        self.assertTrue(call["ScheduleExpression"].startswith("at(20"))
-        self.assertEqual(call["ActionAfterCompletion"], "DELETE")
-        self.assertEqual(call["Target"]["Arn"], "arn:aws:lambda:eu-central-1:1:function:demo-reset")
-
-    def test_a_waiting_reset_is_left_alone(self):
-        self.calls.append({})  # a reset is waiting already: the next call conflicts
-        contacts.arm_reset("DELETE", 204)
-        contacts.arm_reset("POST", 200)
-        self.assertEqual(len(self.calls), 2)  # one try, then ten minutes of quiet
-
-    def test_off_without_a_reset(self):
-        with mock.patch.dict(os.environ, {"RESET_SCHEDULE_NAME": ""}):
-            contacts.arm_reset("POST", 200)
-        self.assertEqual(self.calls, [])
+        for entry in seed["contacts"]:
+            item = contacts.create_contact(OWNER, card({**entry["card"], **entry.get("first_version", {})}))
+            for version in [*entry.get("versions", []), {"set": entry["card"]}]:
+                item = contacts.save_contact(OWNER, item["id"], card({**item, **version["set"]}))
+            made[entry["key"]] = item
+        for entry in seed["contacts"]:
+            if "deleted_minutes_ago" in entry:
+                contacts.delete_contact(OWNER, made[entry["key"]]["id"], made[entry["key"]]["etag"])
+        groups = {group["name"]: contacts.create_group(OWNER, {"name": group["name"], "members": [made[key]["id"] for key in group["members"]]})["id"]
+                  for group in seed["groups"]}
+        rules = [{**rule, "groups": [groups[name] for name in rule.get("groups", [])]} for rule in seed["reminders"]]
+        self.assertEqual(len(notifications.save(OWNER, {"rules": rules})["rules"]), len(rules))
+        for line in seed["sync_log"]:
+            self.assertIn(line.get("contact", "margaret"), made)
+        # Two cards of one person to merge.
+        self.assertEqual(sum(item.get("last") == "Smith" for item in made.values()), 2)
 
 
 if __name__ == "__main__":
