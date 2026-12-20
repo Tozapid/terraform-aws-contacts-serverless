@@ -572,10 +572,7 @@
     loginCard([
       el("img", { class: "login-mark", src: "/favicon.svg", alt: "" }),
       el("h1", {}, t("brand")),
-      demo.email ? el("p", { class: "demo-note" }, [
-        t("demo.signIn", { email: demo.email, password: demo.password }),
-        demo.reset ? " " + t("demo.reset", { hours: demo.reset }) : "",
-      ]) : null,
+      demo.email ? el("p", { class: "demo-note" }, t("demo.signIn", { email: demo.email, password: demo.password })) : null,
       el("label", {}, [t("login.email"), email]),
       el("label", {}, [t("login.password"), password]),
       el("button", { class: "primary", type: "submit" }, t("login.signIn")),
@@ -3495,14 +3492,16 @@
   // Settings ---------------------------------------------------------------
 
   function showAccount(section) {
-    // Visitors of the demo share one account: none may change its password or
-    // lock it behind their own authenticator app. The password and two-factor
-    // authentication share one tab.
-    const sections = config.demo ? [] : [["security", t("security.title")]];
+    // Visitors of a demo with a server share one account: none may change its
+    // password or lock it behind their own authenticator app. The static demo
+    // shows every section; its answers refuse what it cannot do.
+    const shared = config.demo && !config.demo.static;
+    // The password and two-factor authentication share one tab.
+    const sections = shared ? [] : [["security", t("security.title")]];
     sections.push(["display", t("display.title")], ["sync", t("sync.title")], ["notifications", t("notify.title")], ["export", t("backup.tab")], ["trash", t("trash.title")]);
     if (state.me.admin) sections.push(["users", t("users.title")]);
     // Backups of the whole site (backups.js): administrators, where the
-    // module has them on, and in the demo turned off.
+    // module has them on, and in a demo.
     if (state.me.admin && (config.backup || config.demo) && window.SiteBackups) sections.push(["backups", window.SiteBackups.title(language)]);
     sections.push(["version", t("version.title")]);
     let current = sections.some(([key]) => key === section) ? section : sections[0][0];
@@ -3542,7 +3541,7 @@
           apiBase: config.apiBase || "/api",
           token: async () => (await currentSession()).getIdToken().getJwtToken(),
           lang: language,
-          demo: Boolean(config.demo),
+          demo: Boolean(shared),
           contents: config.backupContents || {},
         });
       } else if (current === "security") showSecurity(body);

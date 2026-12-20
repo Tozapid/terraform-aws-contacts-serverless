@@ -85,7 +85,7 @@ resource "aws_cognito_user" "admin" {
   }
 
   # The user may set their own password and language; apply must not take
-  # them back (the demo reset does that on its own).
+  # them back.
   lifecycle {
     ignore_changes = [password, temporary_password, attributes["locale"]]
   }

@@ -307,6 +307,11 @@
     {"name": "Book club", "members": ["aisha", "newsletter"]},
     {"name": "Services", "members": ["dentist", "plumber", "grace"]}
   ],
+  "reminders": [
+    {"scope": "active", "kind": "birthdays", "days": 0},
+    {"scope": "active", "kind": "any", "days": 7, "groups_mode": "only", "groups": ["Family"]},
+    {"scope": "starred", "kind": "anniversaries", "days": 3, "enabled": false}
+  ],
   "app_passwords": [
     {"name": "iPhone", "created_minutes_ago": 100000, "used_minutes_ago": 12},
     {"name": "MacBook", "created_minutes_ago": 90000, "used_minutes_ago": 95},

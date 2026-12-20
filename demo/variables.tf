@@ -17,12 +17,6 @@ variable "access_logs_bucket" {
   description = "Bucket that the access logs of the demo go to (the repository variable ACCESS_LOGS_BUCKET in CI). Empty: no access logs."
 }
 
-variable "photos_key_from" {
-  type        = string
-  default     = null
-  description = "Name of a deployed stack whose CloudFront key signs the photo cookies; unset, a preview uses the key of the main demo."
-}
-
 variable "tags" {
   type = map(string)
   default = {
